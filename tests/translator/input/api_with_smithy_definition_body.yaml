@@ -1,0 +1,11 @@
+Resources:
+  SmithyApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: Prod
+      DefinitionBody:
+        smithy: '2.0'
+        shapes:
+          example#Service:
+            type: service
+            version: '1.0'

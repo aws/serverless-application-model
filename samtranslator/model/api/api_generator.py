@@ -431,7 +431,8 @@ class ApiGenerator:
             self.logical_id + "Deployment", attributes=self.passthrough_resource_attributes
         )
         deployment.RestApiId = rest_api.get_runtime_attr("rest_api_id")
-        if not self.remove_extra_stage:
+        is_smithy_definition = isinstance(self.definition_body, dict) and "smithy" in self.definition_body
+        if not self.remove_extra_stage and not is_smithy_definition:
             deployment.StageName = "Stage"
 
         return deployment
