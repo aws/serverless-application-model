@@ -9,7 +9,7 @@ from samtranslator.model.apigatewayv2 import ApiGatewayV2Authorizer
 from samtranslator.model.exceptions import InvalidDocumentException, InvalidTemplateException
 from samtranslator.model.intrinsics import is_intrinsic, make_conditional, ref
 from samtranslator.open_api.base_editor import BaseEditor
-from samtranslator.utils.py27hash_fix import Py27Dict, Py27UniStr
+from samtranslator.utils.py27hash_fix import Py27Dict, Py27UniStr, deepcopy_in_place
 from samtranslator.utils.types import Intrinsicable
 from samtranslator.utils.utils import InvalidValueType, dict_deep_get
 
@@ -519,6 +519,21 @@ class OpenApiEditor(BaseEditor):
         :return dict: Dictionary containing the OpenApi specification
         """
 
+        self._sync_doc()
+        return _deepcopy(self._doc)
+
+    def take_openapi(self) -> dict[str, Any]:
+        """
+        `.openapi` for a caller that drops the editor right after: the editor hands its document over
+        and cannot be used again. The copy is skipped when `deepcopy_in_place` proves that it makes no
+        difference.
+        """
+        self._sync_doc()
+        doc = self._doc
+        self.__dict__.clear()  # the editor's attributes point into doc
+        return doc if deepcopy_in_place(doc) else _deepcopy(doc)
+
+    def _sync_doc(self) -> None:
         # Make sure any changes to the paths are reflected back in output
         self._doc["paths"] = self.paths
 
@@ -535,8 +550,6 @@ class OpenApiEditor(BaseEditor):
 
         if self.info:
             self._doc["info"] = self.info
-
-        return _deepcopy(self._doc)
 
     @staticmethod
     def is_valid(data: Any) -> bool:

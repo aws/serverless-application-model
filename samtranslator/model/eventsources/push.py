@@ -893,6 +893,7 @@ class Api(PushEventSource):
             condition=condition,
             invoke_mode=self.ResponseTransferMode,
         )
+        del uri  # only the document refers to it now, so take_swagger() can skip its copy
 
         # self.Stage is not None as it is set in _get_permissions()
         # before calling this method.
@@ -1026,7 +1027,7 @@ class Api(PushEventSource):
         if merge_definitions:
             api["DefinitionBody"] = self._get_merged_definitions(api_id, api["DefinitionBody"], editor)
         else:
-            api["DefinitionBody"] = editor.swagger
+            api["DefinitionBody"] = editor.take_swagger()
 
     def _get_merged_definitions(
         self,
@@ -1474,6 +1475,7 @@ class HttpApi(PushEventSource):
             condition = function.resource_attributes[CONDITION]
 
         editor.add_lambda_integration(self._path, self._method, uri, self.Auth, api.get("Auth"), condition=condition)  # type: ignore[no-untyped-call]
+        del uri  # only the document refers to it now, so take_openapi() can skip its copy
         if self.Auth:
             self._add_auth_to_openapi_integration(api, api_id, editor, self.Auth)
         if self.TimeoutInMillis:
@@ -1490,7 +1492,7 @@ class HttpApi(PushEventSource):
             editor.add_payload_format_version_to_method(  # type: ignore[no-untyped-call]
                 api=api, path=self._path, method_name=self._method, payload_format_version=self.PayloadFormatVersion
             )
-        api["DefinitionBody"] = editor.openapi
+        api["DefinitionBody"] = editor.take_openapi()
 
     def _add_auth_to_openapi_integration(
         self, api: dict[str, Any], api_id: str, editor: OpenApiEditor, auth: dict[str, Any]

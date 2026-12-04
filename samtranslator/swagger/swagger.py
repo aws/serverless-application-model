@@ -10,7 +10,7 @@ from samtranslator.model.intrinsics import fnSub, make_conditional, ref
 from samtranslator.model.types import PassThrough
 from samtranslator.open_api.base_editor import BaseEditor
 from samtranslator.translator.arn_generator import ArnGenerator
-from samtranslator.utils.py27hash_fix import Py27Dict, Py27UniStr
+from samtranslator.utils.py27hash_fix import Py27Dict, Py27UniStr, deepcopy_in_place
 from samtranslator.utils.utils import InvalidValueType, dict_deep_set
 
 T = TypeVar("T")
@@ -1209,6 +1209,21 @@ class SwaggerEditor(BaseEditor):
         :return dict: Dictionary containing the Swagger document
         """
 
+        self._sync_doc()
+        return _deepcopy(self._doc)
+
+    def take_swagger(self) -> dict[str, Any]:
+        """
+        `.swagger` for a caller that drops the editor right after: the editor hands its document over
+        and cannot be used again. The copy is skipped when `deepcopy_in_place` proves that it makes no
+        difference.
+        """
+        self._sync_doc()
+        doc = self._doc
+        self.__dict__.clear()  # the editor's attributes point into doc
+        return doc if deepcopy_in_place(doc) else _deepcopy(doc)
+
+    def _sync_doc(self) -> None:
         # Make sure any changes to the paths are reflected back in output
         # iterate keys to make sure if "paths" is of Py27UniStr type, it won't be overriden as str
         for key in self._doc:
@@ -1221,8 +1236,6 @@ class SwaggerEditor(BaseEditor):
             self._doc[self._X_APIGW_GATEWAY_RESPONSES] = self.gateway_responses
         if self.definitions:
             self._doc["definitions"] = self.definitions
-
-        return _deepcopy(self._doc)
 
     @staticmethod
     def is_valid(data: Any) -> bool:

@@ -4,6 +4,7 @@ import copy
 import ctypes
 import json
 import logging
+import sys
 from collections.abc import Iterator
 from typing import Any, cast
 
@@ -601,6 +602,96 @@ class Py27Dict(dict):  # type: ignore[type-arg]
         if key not in self:
             self[key] = default
         return self[key]
+
+
+# The ownership proofs below count references with sys.getrefcount, which is exact only on CPython
+# with the GIL before 3.14 (3.14 borrows some references, and free-threaded builds defer some
+# counts). Elsewhere the proofs always fail, and callers copy as before.
+_EXACT_REFCOUNTS = (
+    sys.implementation.name == "cpython"
+    and sys.version_info < (3, 14)
+    and getattr(sys, "_is_gil_enabled", lambda: True)()
+)
+# sys.getrefcount(x) for an x with a single holder, read in a function that has x in a variable:
+# the holder, that variable and getrefcount's argument.
+_HELD_ONCE = 3
+
+
+def deepcopy_in_place(doc: Any) -> bool:
+    """
+    Turns `doc` into what `copy.deepcopy(doc)` would return, in place, and returns True, when no
+    later reader can tell the difference. Otherwise returns False and leaves `doc` as it was.
+
+    The caller must hold `doc` through a single reference, which it replaces with the result.
+    No later reader can tell the difference when nothing outside `doc` refers to any container in
+    it (see `_exclusive_containers`): the copy's fresh containers then cannot be told from the
+    originals, and the one thing a deepcopy changes is each Py27Dict's key table, which
+    `Py27Keys.__deepcopy__` re-adds and so may reorder. That re-add is done here, except for tables
+    known to give themselves back. Plain dicts and lists keep their order, as in a deepcopy, and a
+    container held twice inside `doc` stays shared, as the deepcopy memo keeps it.
+    """
+    if not _EXACT_REFCOUNTS or type(doc) not in (dict, list, Py27Dict) or sys.getrefcount(doc) != _HELD_ONCE:
+        return False
+    nodes = _exclusive_containers(doc)
+    if nodes is None:
+        return False
+    for x in [doc, *nodes]:
+        if type(x) is Py27Dict and not x.keylist._readd_is_same:
+            x.keylist = x.keylist.__deepcopy__({})  # type: ignore[no-untyped-call]
+    return True
+
+
+def _exclusive_containers(root: Any) -> list[Any] | None:
+    """
+    Every container below `root`, and every Py27Dict key table in it, if each one is referenced
+    only from inside `root` and `root` holds nothing but dicts, lists, Py27Dicts with no other
+    attributes, and keys and leaves that copy.deepcopy returns as they are. Otherwise None.
+    """
+    found = _containers(root)
+    if found is None:
+        return None
+    nodes, inside = found
+    # Besides its references from inside `root`, each node is held once more, by `nodes`.
+    if any(sys.getrefcount(x) - _HELD_ONCE != inside[id(x)] for x in nodes.values()):
+        return None
+    return list(nodes.values())
+
+
+def _containers(root: Any) -> tuple[dict[int, Any], dict[int, int]] | None:
+    """The walk of `_exclusive_containers`: the nodes by id, and the references to each from
+    inside `root`. (Its own locals must be gone before the counts are read.)"""
+    nodes: dict[int, Any] = {}
+    inside: dict[int, int] = {}  # references from inside `root`, by id
+    stack = [root]
+    while stack:
+        x = stack.pop()
+        if type(x) is list:
+            children: Any = x
+        else:
+            if type(x) is Py27Dict:
+                attrs = x.__dict__
+                if len(attrs) != 1 or type(attrs.get("keylist")) is not Py27Keys:
+                    return None
+                nodes[id(x.keylist)] = x.keylist
+                inside[id(x.keylist)] = 1
+            for k in dict.keys(x):
+                if type(k) not in _DEEPCOPY_RETURNS_SAME:
+                    return None
+            children = dict.values(x)
+        for c in children:
+            t = type(c)
+            if t in _DEEPCOPY_RETURNS_SAME:
+                continue
+            if t is not dict and t is not list and t is not Py27Dict:
+                return None
+            i = id(c)
+            if i in inside:
+                inside[i] += 1
+            else:
+                inside[i] = 1
+                nodes[i] = c
+                stack.append(c)
+    return nodes, inside
 
 
 def _convert_to_py27_type(original):  # type: ignore[no-untyped-def]
