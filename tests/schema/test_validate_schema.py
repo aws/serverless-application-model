@@ -8,6 +8,7 @@ from jsonschema import validate
 from jsonschema.exceptions import ValidationError
 from jsonschema.validators import Draft4Validator
 from parameterized import parameterized
+from samtranslator.plugins.globals.globals import Globals
 from samtranslator.yaml_helper import yaml_parse
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent
@@ -99,6 +100,36 @@ class TestValidateSchema(TestCase):
         with pytest.raises(ValidationError):
             validate(obj, schema=SCHEMA)
 
+    @parameterized.expand(
+        [
+            ("sam.schema.json", SCHEMA),
+            ("schema.json", UNIFIED_SCHEMA),
+        ]
+    )
+    def test_globals_schema_matches_supported_properties(self, _name, schema):
+        """Ensure Globals sections and properties in the generated schemas match Globals.supported_properties."""
+        defs = schema["definitions"]
+        globals_props = defs["__main____Globals"]["properties"]
+
+        expected: dict[str, set[str]] = {}
+        for resource_type, props in Globals.supported_properties.items():
+            if resource_type in Globals.unreleased_resource_types:
+                continue
+            section = resource_type.replace(Globals._RESOURCE_PREFIX, "")
+            unreleased = set(Globals.unreleased_properties.get(resource_type, []))
+            expected[section] = set(props) - unreleased
+
+        assert set(globals_props.keys()) == set(expected.keys())
+
+        for section, expected_props in expected.items():
+            ref_name = globals_props[section]["$ref"].removeprefix("#/definitions/")
+            actual_props = set(defs[ref_name]["properties"].keys())
+            assert actual_props == expected_props, (
+                f"Globals.{section} schema drift: "
+                f"missing={sorted(expected_props - actual_props)}, "
+                f"extra={sorted(actual_props - expected_props)}"
+            )
+
 
 class TestValidateUnifiedSchema(TestCase):
     """
@@ -175,6 +206,35 @@ class TestValidateUnifiedSchema(TestCase):
                     "Resources": {
                         "Foo": {
                             "Type": "AWS::Serverless::SimpleTable",
+                        },
+                    },
+                }
+            ],
+            [
+                # Valid (SAM Globals with previously missing Function properties)
+                {
+                    "Transform": "AWS::Serverless-2016-10-31",
+                    "Globals": {
+                        "Function": {
+                            "AutoPublishAliasAllProperties": True,
+                            "CodeSigningConfigArn": "arn:aws:lambda:us-east-1:123456789012:code-signing-config:csc-0123456789abcdef0",
+                            "FileSystemConfigs": [
+                                {
+                                    "Arn": "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/fsap-0123456789abcdef0",
+                                    "LocalMountPath": "/mnt/efs",
+                                }
+                            ],
+                            "FunctionUrlConfig": {
+                                "AuthType": "NONE",
+                            },
+                        },
+                        "WebSocketApi": {
+                            "FailOnWarnings": True,
+                        },
+                    },
+                    "Resources": {
+                        "Foo": {
+                            "Type": "AWS::Serverless::Function",
                         },
                     },
                 }
