@@ -262,9 +262,13 @@ class ImplicitApiPlugin(BasePlugin, Generic[T], metaclass=ABCMeta):
 
         path = event_properties["Path"]
         method = event_properties["Method"]
-        editor = self.EDITOR_CLASS(swagger)
+        editor = self.EDITOR_CLASS(swagger, edits_only_path=path)  # add_path edits only paths[path]
+        del swagger
         editor.add_path(path, method)
 
+        # The old document shares the other path items with the editor's: drop it first, so that the
+        # editor can hand its document over without copying it.
+        resource.properties["DefinitionBody"] = None
         resource.properties["DefinitionBody"] = self._get_api_definition_from_editor(editor)  # type: ignore[no-untyped-call]
         template.set(api_id, resource)
 

@@ -9,7 +9,7 @@ from samtranslator.model.apigatewayv2 import ApiGatewayV2Authorizer
 from samtranslator.model.exceptions import InvalidDocumentException, InvalidTemplateException
 from samtranslator.model.intrinsics import is_intrinsic, make_conditional, ref
 from samtranslator.open_api.base_editor import BaseEditor
-from samtranslator.utils.py27hash_fix import Py27Dict, Py27UniStr, deepcopy_in_place
+from samtranslator.utils.py27hash_fix import Py27Dict, Py27UniStr, deepcopy_except_path, deepcopy_in_place
 from samtranslator.utils.types import Intrinsicable
 from samtranslator.utils.utils import InvalidValueType, dict_deep_get
 
@@ -43,10 +43,13 @@ class OpenApiEditor(BaseEditor):
     # Attributes:
     _doc: dict[str, Any]
 
-    def __init__(self, doc: dict[str, Any] | None) -> None:
+    def __init__(self, doc: dict[str, Any] | None, edits_only_path: Any = None) -> None:
         """
         Initialize the class with a swagger dictionary. This class creates a copy of the Swagger and performs all
         modifications on this copy.
+
+        With `edits_only_path`, the caller promises to change the copy only under paths[edits_only_path]
+        and outside "paths", so the other path items may be shared with `doc` (`deepcopy_except_path`).
 
         :param dict doc: OpenApi document as a dictionary
         :raises InvalidDocumentException: If the input OpenApi document does not meet the basic OpenApi requirements.
@@ -60,7 +63,7 @@ class OpenApiEditor(BaseEditor):
                 ]
             )
 
-        self._doc = _deepcopy(doc)
+        self._doc = deepcopy_except_path(doc, edits_only_path) or _deepcopy(doc)
         self.paths = self._doc["paths"]
         try:
             self.security_schemes = dict_deep_get(self._doc, "components.securitySchemes") or Py27Dict()

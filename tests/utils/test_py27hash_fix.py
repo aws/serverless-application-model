@@ -12,6 +12,7 @@ from samtranslator.utils.py27hash_fix import (
     Py27LongInt,
     Py27UniStr,
     _convert_to_py27_type,
+    deepcopy_except_path,
     deepcopy_in_place,
     to_py27_compatible_template,
 )
@@ -1053,3 +1054,87 @@ class TestDeepcopyInPlaceRefuses(TestCase):
     def test_switched_off(self):
         with patch("samtranslator.utils.py27hash_fix._EXACT_REFCOUNTS", False):
             self.assertFalse(deepcopy_in_place(_api_doc()))
+
+
+def _paths_doc(plain_paths=False):
+    doc = Py27Dict()
+    doc["swagger"] = "2.0"
+    doc["info"] = Py27Dict({"title": "t"})
+    doc["paths"] = {} if plain_paths else Py27Dict()
+    for p in ["/a", "/b", "/c"]:
+        item = Py27Dict()
+        item["get"] = Py27Dict()
+        item["get"]["responses"] = Py27Dict({"200": [1, {"x": None}]})
+        doc["paths"][p] = item
+    return doc
+
+
+@skipUnless(_EXACT_REFCOUNTS, "the proof is switched off on this interpreter")
+class TestDeepcopyExceptPath(TestCase):
+    def test_same_as_deepcopy_and_shares_the_other_paths(self):
+        for plain in [False, True]:
+            doc = _paths_doc(plain)
+            expected = _state(copy.deepcopy(doc))
+            got = deepcopy_except_path(doc, "/b")
+            self.assertEqual(_state(got), expected)
+            self.assertIsNot(got, doc)
+            self.assertIsNot(got["paths"], doc["paths"])
+            self.assertIsNot(got["info"], doc["info"])
+            self.assertIsNot(got["paths"]["/b"], doc["paths"]["/b"])
+            self.assertIs(got["paths"]["/a"], doc["paths"]["/a"])
+            self.assertIs(got["paths"]["/c"], doc["paths"]["/c"])
+            # editing the copy where the caller promised to leaves `doc` alone
+            got["paths"]["/b"]["get"]["x"] = 1
+            got["paths"]["/d"] = Py27Dict()
+            got["info"]["v"] = 2
+            self.assertEqual(_state(doc), _state(_paths_doc(plain)))
+
+    def test_the_edited_path_is_copied_whatever_it_holds(self):
+        doc = _paths_doc()
+        doc["paths"]["/b"]["get"]["security"] = _reordering_dict()
+        doc["paths"]["/b"]["t"] = (1, [2])
+        expected = _state(copy.deepcopy(doc))
+        self.assertEqual(_state(deepcopy_except_path(doc, "/b")), expected)
+
+    def test_items_shared_with_each_other_stay_shared(self):
+        doc = _paths_doc()
+        doc["paths"]["/c"]["get"] = doc["paths"]["/a"]["get"]
+        got = deepcopy_except_path(doc, "/b")
+        self.assertEqual(_state(got), _state(copy.deepcopy(doc)))
+        self.assertIs(got["paths"]["/c"]["get"], got["paths"]["/a"]["get"])
+
+
+class TestDeepcopyExceptPathRefuses(TestCase):
+    def test_a_path_a_deepcopy_would_reorder(self):
+        doc = _paths_doc()
+        doc["paths"]["/a"]["get"]["security"] = _reordering_dict()
+        self.assertIsNone(deepcopy_except_path(doc, "/b"))
+
+    def test_outside_references(self):
+        doc = _paths_doc()
+        held = doc["paths"]["/a"]["get"]["responses"]["200"]
+        self.assertIsNone(deepcopy_except_path(doc, "/b"))
+        del held
+        doc = _paths_doc()
+        doc["paths"]["/b"]["alias"] = doc["paths"]["/a"]["get"]  # shared with the copied path
+        self.assertIsNone(deepcopy_except_path(doc, "/b"))
+        doc = _paths_doc()
+        doc["x-item"] = doc["paths"]["/a"]  # shared with a key outside "paths"
+        self.assertIsNone(deepcopy_except_path(doc, "/b"))
+        doc = _paths_doc()
+        doc["x-paths"] = doc["paths"]
+        self.assertIsNone(deepcopy_except_path(doc, "/b"))
+        doc = _paths_doc()
+        held = doc["paths"]
+        self.assertIsNone(deepcopy_except_path(doc, "/b"))
+        del held
+
+    def test_other_types_and_no_path(self):
+        doc = _paths_doc()
+        doc["paths"]["/a"]["get"]["t"] = (1,)
+        self.assertIsNone(deepcopy_except_path(doc, "/b"))
+        self.assertIsNone(deepcopy_except_path({"paths": [1]}, "/b"))
+        self.assertIsNone(deepcopy_except_path([], "/b"))
+        self.assertIsNone(deepcopy_except_path(_paths_doc(), None))
+        with patch("samtranslator.utils.py27hash_fix._EXACT_REFCOUNTS", False):
+            self.assertIsNone(deepcopy_except_path(_paths_doc(), "/b"))

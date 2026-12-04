@@ -641,13 +641,42 @@ def deepcopy_in_place(doc: Any) -> bool:
     return True
 
 
-def _exclusive_containers(root: Any) -> list[Any] | None:
+def deepcopy_except_path(doc: Any, path: Any) -> Any:
     """
-    Every container below `root`, and every Py27Dict key table in it, if each one is referenced
-    only from inside `root` and `root` holds nothing but dicts, lists, Py27Dicts with no other
-    attributes, and keys and leaves that copy.deepcopy returns as they are. Otherwise None.
+    `copy.deepcopy(doc)` of a Swagger/OpenAPI document, except that the path items other than
+    doc["paths"][path] are the input's own objects; or None when that is not provably the same.
+
+    For a caller that changes the copy only under paths[path] and outside "paths", and that keeps
+    `doc` unchanged or drops it. A shared item is then what a deepcopy would give if no one else
+    can reach it and the deepcopy would not change it: nothing outside the item refers to any
+    container in it (see `_exclusive_containers`, run on "paths" without paths[path]), and every
+    Py27Dict in it has a key table known to re-add to itself. Everything else is copied by
+    copy.deepcopy, with a memo that maps each shared item to itself.
     """
-    found = _containers(root)
+    paths: Any = dict.get(doc, "paths") if path is not None and type(doc) in (dict, Py27Dict) else None
+    # "paths" must have a single holder: doc
+    if not _EXACT_REFCOUNTS or type(paths) not in (dict, Py27Dict) or sys.getrefcount(paths) != _HELD_ONCE:
+        return None
+    nodes = _exclusive_containers(paths, skip=path)
+    if nodes is None:
+        return None
+    for x in nodes:
+        if type(x) is Py27Dict:
+            if x.keylist._readd_is_same is None:
+                x.keylist.__deepcopy__({})  # type: ignore[no-untyped-call]  # finds out
+            if not x.keylist._readd_is_same:
+                return None
+    return copy.deepcopy(doc, {id(item): item for key, item in dict.items(paths) if key != path})
+
+
+def _exclusive_containers(root: Any, skip: Any = None) -> list[Any] | None:
+    """
+    Every container below `root` (leaving out root[skip]), and every Py27Dict key table in it, if
+    each one is referenced only from inside that tree and the tree holds nothing but dicts, lists,
+    Py27Dicts with no other attributes, and keys and leaves that copy.deepcopy returns as they are.
+    Otherwise None.
+    """
+    found = _containers(root, skip)
     if found is None:
         return None
     nodes, inside = found
@@ -657,7 +686,7 @@ def _exclusive_containers(root: Any) -> list[Any] | None:
     return list(nodes.values())
 
 
-def _containers(root: Any) -> tuple[dict[int, Any], dict[int, int]] | None:
+def _containers(root: Any, skip: Any) -> tuple[dict[int, Any], dict[int, int]] | None:
     """The walk of `_exclusive_containers`: the nodes by id, and the references to each from
     inside `root`. (Its own locals must be gone before the counts are read.)"""
     nodes: dict[int, Any] = {}
@@ -677,7 +706,7 @@ def _containers(root: Any) -> tuple[dict[int, Any], dict[int, int]] | None:
             for k in dict.keys(x):
                 if type(k) not in _DEEPCOPY_RETURNS_SAME:
                     return None
-            children = dict.values(x)
+            children = dict.values(x) if x is not root or skip is None else [v for k, v in dict.items(x) if k != skip]
         for c in children:
             t = type(c)
             if t in _DEEPCOPY_RETURNS_SAME:

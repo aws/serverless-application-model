@@ -10,7 +10,7 @@ from samtranslator.model.intrinsics import fnSub, make_conditional, ref
 from samtranslator.model.types import PassThrough
 from samtranslator.open_api.base_editor import BaseEditor
 from samtranslator.translator.arn_generator import ArnGenerator
-from samtranslator.utils.py27hash_fix import Py27Dict, Py27UniStr, deepcopy_in_place
+from samtranslator.utils.py27hash_fix import Py27Dict, Py27UniStr, deepcopy_except_path, deepcopy_in_place
 from samtranslator.utils.utils import InvalidValueType, dict_deep_set
 
 T = TypeVar("T")
@@ -53,10 +53,13 @@ class SwaggerEditor(BaseEditor):
     # Attributes:
     _doc: dict[str, Any]
 
-    def __init__(self, doc: dict[str, Any] | None) -> None:
+    def __init__(self, doc: dict[str, Any] | None, edits_only_path: Any = None) -> None:
         """
         Initialize the class with a swagger dictionary. This class creates a copy of the Swagger and performs all
         modifications on this copy.
+
+        With `edits_only_path`, the caller promises to change the copy only under paths[edits_only_path]
+        and outside "paths", so the other path items may be shared with `doc` (`deepcopy_except_path`).
 
         :param dict doc: Swagger document as a dictionary
         :raises InvalidDocumentException: If the input Swagger document does not meet the basic Swagger requirements.
@@ -71,7 +74,7 @@ class SwaggerEditor(BaseEditor):
                 ]
             )
 
-        self._doc = _deepcopy(doc)
+        self._doc = deepcopy_except_path(doc, edits_only_path) or _deepcopy(doc)
         self.paths = self._doc["paths"]
         self.security_definitions = self._doc.get(self._SECURITY_DEFINITIONS) or Py27Dict()
         self.gateway_responses = self._doc.get(self._X_APIGW_GATEWAY_RESPONSES) or Py27Dict()
