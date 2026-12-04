@@ -11,7 +11,9 @@ from samtranslator.utils.py27hash_fix import (
     Py27Keys,
     Py27LongInt,
     Py27UniStr,
+    _containers,
     _convert_to_py27_type,
+    _exclusive_containers,
     deepcopy_except_path,
     deepcopy_in_place,
     to_py27_compatible_template,
@@ -1054,6 +1056,43 @@ class TestDeepcopyInPlaceRefuses(TestCase):
     def test_switched_off(self):
         with patch("samtranslator.utils.py27hash_fix._EXACT_REFCOUNTS", False):
             self.assertFalse(deepcopy_in_place(_api_doc()))
+
+
+class TestOwnershipWalk(TestCase):
+    """The walk behind both proofs. It does not count references, so it runs on every interpreter."""
+
+    def _doc(self):
+        doc = Py27Dict()
+        doc["p"] = Py27Dict({"x": [1, "s"]})
+        shared = {"k": None}
+        doc["a"] = shared
+        doc["l"] = [shared, []]
+        return doc
+
+    def test_every_container_and_key_table_with_its_inside_references(self):
+        doc = self._doc()
+        nodes, inside = _containers(doc, None)
+        expected = [doc.keylist, doc["p"], doc["p"].keylist, doc["p"]["x"], doc["a"], doc["l"], doc["l"][1]]
+        self.assertEqual(nodes, {id(x): x for x in expected})
+        self.assertEqual(inside, {id(x): 2 if x is doc["a"] else 1 for x in expected})
+
+    def test_skip_leaves_out_one_item_of_the_root(self):
+        doc = self._doc()
+        nodes, _ = _containers(doc, "p")
+        self.assertEqual(nodes, {id(x): x for x in [doc.keylist, doc["a"], doc["l"], doc["l"][1]]})
+
+    def test_refuses_anything_a_deepcopy_could_change(self):
+        for odd in [(1,), {1}, b"x", object(), type("S", (str,), {})("s"), type("D", (dict,), {})()]:
+            doc = self._doc()
+            doc["l"].append(odd)
+            self.assertIsNone(_containers(doc, None))
+            self.assertIsNone(_exclusive_containers(doc))
+        doc = self._doc()
+        doc["p"].extra = 1
+        self.assertIsNone(_containers(doc, None))
+        doc = self._doc()
+        doc["a"][(1, 2)] = 1  # a key that copy.deepcopy copies
+        self.assertIsNone(_containers(doc, None))
 
 
 def _paths_doc(plain_paths=False):

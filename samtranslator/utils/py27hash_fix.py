@@ -615,6 +615,9 @@ _EXACT_REFCOUNTS = (
 # sys.getrefcount(x) for an x with a single holder, read in a function that has x in a variable:
 # the holder, that variable and getrefcount's argument.
 _HELD_ONCE = 3
+# The same when that variable is a parameter: before 3.11, the caller's value stack also keeps the
+# argument for the length of a Python-to-Python call (3.11 moves it into the callee's frame).
+_HELD_ONCE_AS_ARGUMENT = _HELD_ONCE + 1 if sys.version_info < (3, 11) else _HELD_ONCE
 
 
 def deepcopy_in_place(doc: Any) -> bool:
@@ -630,7 +633,11 @@ def deepcopy_in_place(doc: Any) -> bool:
     known to give themselves back. Plain dicts and lists keep their order, as in a deepcopy, and a
     container held twice inside `doc` stays shared, as the deepcopy memo keeps it.
     """
-    if not _EXACT_REFCOUNTS or type(doc) not in (dict, list, Py27Dict) or sys.getrefcount(doc) != _HELD_ONCE:
+    if (
+        not _EXACT_REFCOUNTS
+        or type(doc) not in (dict, list, Py27Dict)
+        or sys.getrefcount(doc) != _HELD_ONCE_AS_ARGUMENT
+    ):
         return False
     nodes = _exclusive_containers(doc)
     if nodes is None:
