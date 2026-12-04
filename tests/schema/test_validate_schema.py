@@ -305,6 +305,86 @@ class TestValidateUnifiedSchema(TestCase):
                 },
             ],
             [
+                # Unsupported property in Globals.Function (SAM)
+                {
+                    "Transform": "AWS::Serverless-2016-10-31",
+                    "Globals": {
+                        "Function": {
+                            "FunctionName": "not-allowed-in-globals",
+                        },
+                    },
+                    "Resources": {
+                        "Foo": {
+                            "Type": "AWS::Serverless::SimpleTable",
+                        },
+                    },
+                },
+            ],
+            [
+                # Wrong value type for Globals.Function.CodeSigningConfigArn (SAM)
+                {
+                    "Transform": "AWS::Serverless-2016-10-31",
+                    "Globals": {
+                        "Function": {
+                            "CodeSigningConfigArn": 1337,
+                        },
+                    },
+                    "Resources": {
+                        "Foo": {
+                            "Type": "AWS::Serverless::SimpleTable",
+                        },
+                    },
+                },
+            ],
+            [
+                # Wrong value type for Globals.Function.AutoPublishAliasAllProperties (SAM)
+                {
+                    "Transform": "AWS::Serverless-2016-10-31",
+                    "Globals": {
+                        "Function": {
+                            "AutoPublishAliasAllProperties": "true",
+                        },
+                    },
+                    "Resources": {
+                        "Foo": {
+                            "Type": "AWS::Serverless::SimpleTable",
+                        },
+                    },
+                },
+            ],
+            [
+                # Wrong value type for Globals.Function.FileSystemConfigs (SAM)
+                {
+                    "Transform": "AWS::Serverless-2016-10-31",
+                    "Globals": {
+                        "Function": {
+                            "FileSystemConfigs": "not-a-list",
+                        },
+                    },
+                    "Resources": {
+                        "Foo": {
+                            "Type": "AWS::Serverless::SimpleTable",
+                        },
+                    },
+                },
+            ],
+            [
+                # Invalid Globals.Function.FunctionUrlConfig missing required AuthType (SAM)
+                {
+                    "Transform": "AWS::Serverless-2016-10-31",
+                    "Globals": {
+                        "Function": {
+                            "FunctionUrlConfig": {},
+                        },
+                    },
+                    "Resources": {
+                        "Foo": {
+                            "Type": "AWS::Serverless::SimpleTable",
+                        },
+                    },
+                },
+            ],
+            [
                 # Unknown property (CFN)
                 {
                     "Resources": {
