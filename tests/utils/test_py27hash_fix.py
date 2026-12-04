@@ -1,4 +1,5 @@
 import copy
+import random
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -849,3 +850,87 @@ class TestToPy27CompatibleTemplate(TestCase):
 
         to_py27_compatible_template(template)
         _convert_to_py27_type_mock.assert_not_called()
+
+
+def _reordering_dict():
+    """A 5-key Py27Dict whose deepcopy has a different key order."""
+    d = Py27Dict()
+    for k in ["x-amazon-apigateway-authtype", "type", "name", "x-amazon-apigateway-authorizer", "in"]:
+        d[k] = k
+    return d
+
+
+def _readd(keys):
+    """Py27Keys.__deepcopy__ as upstream has it: every key re-added in iteration order."""
+    ret = Py27Keys()
+    for k in keys:
+        ret.add(k)
+    return ret
+
+
+def _table(keys):
+    return (keys.keyorder, keys.size, keys.fill, keys.mask)
+
+
+class TestPy27KeysCopyTable(TestCase):
+    def test_reordering_table_is_not_copied(self):
+        keys = _reordering_dict().keylist
+        self.assertNotEqual(list(_readd(keys)), list(keys))
+        for _ in range(3):
+            expected = _table(_readd(keys))
+            keys = copy.deepcopy(keys)
+            self.assertEqual(_table(keys), expected)
+
+    def test_same_table_after_any_edits(self):
+        rng = random.Random(27)
+        names = [f"k{i}" for i in range(40)] + [Py27UniStr(f"u{i}") for i in range(10)] + ["type", "in", "name"]
+        for _ in range(300):
+            keys = Py27Keys()
+            present = []
+            for _ in range(rng.randrange(1, 60)):
+                op = rng.random()
+                if op < 0.6 or not present:
+                    k = rng.choice(names)
+                    keys.add(k)
+                    present.append(k)
+                elif op < 0.8:
+                    k = rng.choice(present)
+                    keys.remove(k)
+                    present = [p for p in present if p != k]
+                elif op < 0.9:
+                    keys.merge(rng.sample(names, rng.randrange(0, 5)))
+                else:
+                    keys = copy.deepcopy(keys)
+                # whatever the cache says, a deepcopy is upstream's re-add, slot for slot
+                expected = _table(_readd(keys))
+                copied = copy.deepcopy(keys)
+                self.assertEqual(_table(copied), expected)
+                self.assertEqual(_table(copy.deepcopy(copied)), _table(_readd(copied)))
+
+    def test_copy_is_a_new_table(self):
+        keys = Py27Keys()
+        for k in ["a", "b", "c"]:
+            keys.add(k)
+        first = copy.deepcopy(keys)
+        self.assertTrue(keys._readd_is_same)
+        second = copy.deepcopy(keys)
+        self.assertIsNot(second.keyorder, keys.keyorder)
+        second.add("d")
+        self.assertEqual(list(keys), list(first))
+        self.assertIsNone(second._readd_is_same)
+        self.assertTrue(keys._readd_is_same)
+
+    def test_keys_a_deepcopy_would_copy_are_not_shortcut(self):
+        keys = Py27Keys()
+        keys.add(("a", "b"))
+        copy.deepcopy(keys)
+        self.assertFalse(keys._readd_is_same)
+
+    def test_resize_without_new_keys_resets(self):
+        keys = Py27Keys()
+        for k in ["a", "b", "c", "d", "e"]:
+            keys.add(k)
+        copy.deepcopy(keys)
+        self.assertTrue(keys._readd_is_same)  # precondition
+        keys.merge(["a", "b", "c", "d", "e"])  # PyDict_Merge pre-sizes the table: same keys, new mask
+        self.assertEqual(_table(copy.deepcopy(keys)), _table(_readd(keys)))

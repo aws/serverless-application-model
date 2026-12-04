@@ -153,6 +153,11 @@ class Py27LongInt(long_int_type):
         return self  # primitive types (ints) are immutable
 
 
+# Leaf types that `copy.deepcopy` returns unchanged (by `copy._deepcopy_atomic`, or by their own
+# `__deepcopy__` for the Py27 types). Matched by exact type.
+_DEEPCOPY_RETURNS_SAME = frozenset([str, Py27UniStr, int, bool, float, type(None), Py27LongInt])
+
+
 class Py27Keys:  # noqa: PLW1641
     """
     A class for tracking keys based on based on Python 2.7 order.
@@ -174,15 +179,31 @@ class Py27Keys:  # noqa: PLW1641
         self.size = 0  # current size of the keys, equivalent to ma_used in dictobject.c
         self.fill = 0  # increment count when a key is added, equivalent to ma_fill in dictobject.c
         self.mask = MINSIZE - 1  # Python2 default dict size
+        # Whether __deepcopy__'s re-add gives this very table back (None: not known yet). Every
+        # change to the table resets it.
+        self._readd_is_same: bool | None = None
 
     def __deepcopy__(self, memo):  # type: ignore[no-untyped-def]
         # add keys in the py2 order -- we can't do a straigh-up deep copy of keyorder because
         # in py2 copy.deepcopy of a dict may result in reordering of the keys
+        if self._readd_is_same:
+            # Found on an earlier copy, and nothing has changed since: copy the table instead.
+            ret = Py27Keys()
+            ret.keyorder, ret.size, ret.fill, ret.mask = dict(self.keyorder), self.size, self.fill, self.mask
+            ret._readd_is_same = True
+            return ret
         ret = Py27Keys()
         for k in self:
             if k is self.DUMMY:
                 continue
             ret.add(copy.deepcopy(k, memo))  # type: ignore[no-untyped-call]
+        # The same table means slot for slot (keys and dummies), with the same size, fill and mask,
+        # and only keys that copy.deepcopy returns as they are: then every later add, remove, copy
+        # and deepcopy behaves the same on both.
+        same = ret.keyorder == self.keyorder and (ret.size, ret.fill, ret.mask) == (self.size, self.fill, self.mask)
+        self._readd_is_same = same and all(type(k) in _DEEPCOPY_RETURNS_SAME for k in ret.keyorder.values())
+        if self._readd_is_same:
+            ret._readd_is_same = True
         return ret
 
     def _get_key_idx(self, k):  # type: ignore[no-untyped-def]
@@ -239,6 +260,7 @@ class Py27Keys:  # noqa: PLW1641
         """Removes key"""
         i = self._get_key_idx(key)  # type: ignore[no-untyped-call]
         if i in self.keyorder and self.keyorder[i] is not self.DUMMY:
+            self._readd_is_same = None
             self.keyorder[i] = self.DUMMY
             self.size -= 1
 
@@ -248,6 +270,7 @@ class Py27Keys:  # noqa: PLW1641
         i = self._get_key_idx(key)  # type: ignore[no-untyped-call]
         if i not in self.keyorder:
             # We are not replacing an existing key or a DUMMY key, increment fill
+            self._readd_is_same = None
             self.size += 1
             self.fill += 1
             self.keyorder[i] = key
@@ -255,6 +278,7 @@ class Py27Keys:  # noqa: PLW1641
             if self.keyorder[i] is self.DUMMY:
                 self.size += 1
             if self.keyorder[i] != key:
+                self._readd_is_same = None
                 self.keyorder[i] = key
 
         # Resize if 2/3 capacity
