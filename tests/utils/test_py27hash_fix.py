@@ -932,6 +932,34 @@ class TestPy27KeysCopyTable(TestCase):
         copy.deepcopy(keys)
         self.assertFalse(keys._readd_is_same)
 
+    def test_every_write_resets(self):
+        writes = {
+            "add": lambda keys: keys.add("d"),
+            "remove": lambda keys: keys.remove("a"),
+            "pop": lambda keys: keys.pop(),
+            "merge": lambda keys: keys.merge(["d", "e"]),
+            "_resize": lambda keys: keys._resize(100),
+            "__setstate__": lambda keys: keys.__setstate__(dict(keys.__dict__)),
+        }
+        for name, write in writes.items():
+            with self.subTest(name):
+                keys = Py27Keys()
+                for k in ["a", "b", "c"]:
+                    keys.add(k)
+                copy.deepcopy(keys)
+                self.assertTrue(keys._readd_is_same)  # precondition
+                write(keys)
+                self.assertIsNone(keys._readd_is_same)
+                self.assertEqual(_table(copy.deepcopy(keys)), _table(_readd(keys)))
+
+    def test_resize_of_a_table_without_keys_resets(self):
+        keys = Py27Keys()
+        copy.deepcopy(keys)
+        self.assertTrue(keys._readd_is_same)  # precondition
+        keys._resize(100)  # no key to re-add, so no add() call resets it
+        self.assertIsNone(keys._readd_is_same)
+        self.assertEqual(_table(copy.deepcopy(keys)), _table(_readd(keys)))
+
     def test_resize_without_new_keys_resets(self):
         keys = Py27Keys()
         for k in ["a", "b", "c", "d", "e"]:

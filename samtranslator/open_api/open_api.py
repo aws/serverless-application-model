@@ -43,13 +43,15 @@ class OpenApiEditor(BaseEditor):
     # Attributes:
     _doc: dict[str, Any]
 
-    def __init__(self, doc: dict[str, Any] | None, edits_only_path: Any = None) -> None:
+    def __init__(self, doc: dict[str, Any] | None, edits_only_path: str | None = None, read_only: bool = False) -> None:
         """
         Initialize the class with a swagger dictionary. This class creates a copy of the Swagger and performs all
         modifications on this copy.
 
-        With `edits_only_path`, the caller promises to change the copy only under paths[edits_only_path]
-        and outside "paths", so the other path items may be shared with `doc` (`deepcopy_except_path`).
+        With `edits_only_path`, the copy may share the path items other than paths[edits_only_path] with
+        `doc` (`deepcopy_except_path`), for a caller that changes the copy only there and outside "paths".
+        A write under another path first gives the editor its own copy of them (`_before_path_write`).
+        With `read_only`, every method that writes under a path raises.
 
         :param dict doc: OpenApi document as a dictionary
         :raises InvalidDocumentException: If the input OpenApi document does not meet the basic OpenApi requirements.
@@ -63,7 +65,10 @@ class OpenApiEditor(BaseEditor):
                 ]
             )
 
-        self._doc = deepcopy_except_path(doc, edits_only_path) or _deepcopy(doc)
+        shared_copy = deepcopy_except_path(doc, edits_only_path)
+        self._doc = shared_copy or _deepcopy(doc)
+        self._shares_paths_but = edits_only_path if shared_copy else None
+        self._read_only = read_only
         self.paths = self._doc["paths"]
         try:
             self.security_schemes = dict_deep_get(self._doc, "components.securitySchemes") or Py27Dict()
@@ -135,6 +140,7 @@ class OpenApiEditor(BaseEditor):
         :param string integration_uri: URI for the integration.
         """
 
+        self._before_path_write(path)
         method = self._normalize_method_name(method)
         if self.has_integration(path, method):
             # Not throwing an error- we will add lambda integrations to existing swagger if not present
@@ -200,6 +206,7 @@ class OpenApiEditor(BaseEditor):
         :param string method_name: Method name
         :param list path_parameters: list of strings of path parameters
         """
+        self._before_path_write(path)
         for method_definition in self.iter_on_method_definitions_for_path_at_method(path, method_name):
             # create path parameter list
             # add it here if it doesn't exist, merge with existing otherwise.
@@ -235,6 +242,7 @@ class OpenApiEditor(BaseEditor):
         :param string method_name: Method name
         :param string payload_format_version: payload format version sent to the integration
         """
+        self._before_path_write(path)
         for method_definition in self.iter_on_method_definitions_for_path_at_method(path, method_name):
             method_definition[self._X_APIGW_INTEGRATION]["payloadFormatVersion"] = payload_format_version
 
@@ -266,6 +274,7 @@ class OpenApiEditor(BaseEditor):
             authorizers param.
         :param dict authorizers: dict of Authorizer configurations defined on the related Api.
         """
+        self._before_path_write(path)
         for path_item in self.get_conditional_contents(self.paths.get(path)):
             BaseEditor.validate_path_item_is_dict(path_item, path)
             for method_name, method in path_item.items():
@@ -333,6 +342,7 @@ class OpenApiEditor(BaseEditor):
             authorizers param.
         :param list authorization_scopes: list of strings that are the auth scopes for this method
         """
+        self._before_path_write(path)
         if authorization_scopes is None:
             authorization_scopes = []
 
@@ -534,6 +544,7 @@ class OpenApiEditor(BaseEditor):
         self._sync_doc()
         doc = self._doc
         self.__dict__.clear()  # the editor's attributes point into doc
+        self._taken_by = "take_openapi()"  # any later use raises (BaseEditor.__getattr__)
         return doc if deepcopy_in_place(doc) else _deepcopy(doc)
 
     def _sync_doc(self) -> None:

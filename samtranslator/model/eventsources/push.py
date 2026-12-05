@@ -1409,8 +1409,12 @@ class HttpApi(PushEventSource):
         editor = None
         if resources_to_link["explicit_api"].get("DefinitionBody"):
             try:
-                editor = OpenApiEditor(  # it only reads paths[$default]
-                    resources_to_link["explicit_api"].get("DefinitionBody"), edits_only_path=OpenApiEditor._DEFAULT_PATH
+                # Shares path items with the live DefinitionBody, so it must never write: it only reads
+                # paths[$default].
+                editor = OpenApiEditor(
+                    resources_to_link["explicit_api"].get("DefinitionBody"),
+                    edits_only_path=OpenApiEditor._DEFAULT_PATH,
+                    read_only=True,
                 )
             except InvalidDocumentException as e:
                 api_logical_id = self.ApiId.get("Ref") if isinstance(self.ApiId, dict) else self.ApiId

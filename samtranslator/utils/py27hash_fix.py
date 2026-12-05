@@ -166,6 +166,9 @@ class Py27Keys:  # noqa: PLW1641
 
     The order of keys in Python 2.7 is path dependent -- the order of inserts and deletes matters
     in determining the iteration order.
+
+    `_readd_is_same` caches what `__deepcopy__` found out about this table. Every write to keyorder,
+    size, fill or mask must reset it to None (add, remove and _resize do).
     """
 
     # marker for deleted keys
@@ -246,6 +249,7 @@ class Py27Keys:  # noqa: PLW1641
         while newsize <= request:
             newsize <<= 1
 
+        self._readd_is_same = None
         self.mask = newsize - 1
 
         # Reset key list to simulate the dict resize and copy operation
