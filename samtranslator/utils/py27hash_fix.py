@@ -4,6 +4,7 @@ import copy
 import ctypes
 import json
 import logging
+import sys
 from collections.abc import Iterator
 from typing import Any, cast
 
@@ -153,6 +154,11 @@ class Py27LongInt(long_int_type):
         return self  # primitive types (ints) are immutable
 
 
+# Leaf types that `copy.deepcopy` returns unchanged (by `copy._deepcopy_atomic`, or by their own
+# `__deepcopy__` for the Py27 types). Matched by exact type.
+_DEEPCOPY_RETURNS_SAME = frozenset([str, Py27UniStr, int, bool, float, type(None), Py27LongInt])
+
+
 class Py27Keys:  # noqa: PLW1641
     """
     A class for tracking keys based on based on Python 2.7 order.
@@ -160,6 +166,9 @@ class Py27Keys:  # noqa: PLW1641
 
     The order of keys in Python 2.7 is path dependent -- the order of inserts and deletes matters
     in determining the iteration order.
+
+    `_readd_is_same` caches what `__deepcopy__` found out about this table. Every write to keyorder,
+    size, fill or mask must reset it to None (add, remove and _resize do).
     """
 
     # marker for deleted keys
@@ -174,15 +183,31 @@ class Py27Keys:  # noqa: PLW1641
         self.size = 0  # current size of the keys, equivalent to ma_used in dictobject.c
         self.fill = 0  # increment count when a key is added, equivalent to ma_fill in dictobject.c
         self.mask = MINSIZE - 1  # Python2 default dict size
+        # Whether __deepcopy__'s re-add gives this very table back (None: not known yet). Every
+        # change to the table resets it.
+        self._readd_is_same: bool | None = None
 
     def __deepcopy__(self, memo):  # type: ignore[no-untyped-def]
         # add keys in the py2 order -- we can't do a straigh-up deep copy of keyorder because
         # in py2 copy.deepcopy of a dict may result in reordering of the keys
+        if self._readd_is_same:
+            # Found on an earlier copy, and nothing has changed since: copy the table instead.
+            ret = Py27Keys()
+            ret.keyorder, ret.size, ret.fill, ret.mask = dict(self.keyorder), self.size, self.fill, self.mask
+            ret._readd_is_same = True
+            return ret
         ret = Py27Keys()
         for k in self:
             if k is self.DUMMY:
                 continue
             ret.add(copy.deepcopy(k, memo))  # type: ignore[no-untyped-call]
+        # The same table means slot for slot (keys and dummies), with the same size, fill and mask,
+        # and only keys that copy.deepcopy returns as they are: then every later add, remove, copy
+        # and deepcopy behaves the same on both.
+        same = ret.keyorder == self.keyorder and (ret.size, ret.fill, ret.mask) == (self.size, self.fill, self.mask)
+        self._readd_is_same = same and all(type(k) in _DEEPCOPY_RETURNS_SAME for k in ret.keyorder.values())
+        if self._readd_is_same:
+            ret._readd_is_same = True
         return ret
 
     def _get_key_idx(self, k):  # type: ignore[no-untyped-def]
@@ -224,6 +249,7 @@ class Py27Keys:  # noqa: PLW1641
         while newsize <= request:
             newsize <<= 1
 
+        self._readd_is_same = None
         self.mask = newsize - 1
 
         # Reset key list to simulate the dict resize and copy operation
@@ -239,6 +265,7 @@ class Py27Keys:  # noqa: PLW1641
         """Removes key"""
         i = self._get_key_idx(key)  # type: ignore[no-untyped-call]
         if i in self.keyorder and self.keyorder[i] is not self.DUMMY:
+            self._readd_is_same = None
             self.keyorder[i] = self.DUMMY
             self.size -= 1
 
@@ -248,6 +275,7 @@ class Py27Keys:  # noqa: PLW1641
         i = self._get_key_idx(key)  # type: ignore[no-untyped-call]
         if i not in self.keyorder:
             # We are not replacing an existing key or a DUMMY key, increment fill
+            self._readd_is_same = None
             self.size += 1
             self.fill += 1
             self.keyorder[i] = key
@@ -255,6 +283,7 @@ class Py27Keys:  # noqa: PLW1641
             if self.keyorder[i] is self.DUMMY:
                 self.size += 1
             if self.keyorder[i] != key:
+                self._readd_is_same = None
                 self.keyorder[i] = key
 
         # Resize if 2/3 capacity
@@ -577,6 +606,132 @@ class Py27Dict(dict):  # type: ignore[type-arg]
         if key not in self:
             self[key] = default
         return self[key]
+
+
+# The ownership proofs below count references with sys.getrefcount, which is exact only on CPython
+# with the GIL before 3.14 (3.14 borrows some references, and free-threaded builds defer some
+# counts). Elsewhere the proofs always fail, and callers copy as before.
+_EXACT_REFCOUNTS = (
+    sys.implementation.name == "cpython"
+    and sys.version_info < (3, 14)
+    and getattr(sys, "_is_gil_enabled", lambda: True)()
+)
+# sys.getrefcount(x) for an x with a single holder, read in a function that has x in a variable:
+# the holder, that variable and getrefcount's argument.
+_HELD_ONCE = 3
+# The same when that variable is a parameter: before 3.11, the caller's value stack also keeps the
+# argument for the length of a Python-to-Python call (3.11 moves it into the callee's frame).
+_HELD_ONCE_AS_ARGUMENT = _HELD_ONCE + 1 if sys.version_info < (3, 11) else _HELD_ONCE
+
+
+def deepcopy_in_place(doc: Any) -> bool:
+    """
+    Turns `doc` into what `copy.deepcopy(doc)` would return, in place, and returns True, when no
+    later reader can tell the difference. Otherwise returns False and leaves `doc` as it was.
+
+    The caller must hold `doc` through a single reference, which it replaces with the result.
+    No later reader can tell the difference when nothing outside `doc` refers to any container in
+    it (see `_exclusive_containers`): the copy's fresh containers then cannot be told from the
+    originals, and the one thing a deepcopy changes is each Py27Dict's key table, which
+    `Py27Keys.__deepcopy__` re-adds and so may reorder. That re-add is done here, except for tables
+    known to give themselves back. Plain dicts and lists keep their order, as in a deepcopy, and a
+    container held twice inside `doc` stays shared, as the deepcopy memo keeps it.
+    """
+    if (
+        not _EXACT_REFCOUNTS
+        or type(doc) not in (dict, list, Py27Dict)
+        or sys.getrefcount(doc) != _HELD_ONCE_AS_ARGUMENT
+    ):
+        return False
+    nodes = _exclusive_containers(doc)
+    if nodes is None:
+        return False
+    for x in [doc, *nodes]:
+        if type(x) is Py27Dict and not x.keylist._readd_is_same:
+            x.keylist = x.keylist.__deepcopy__({})  # type: ignore[no-untyped-call]
+    return True
+
+
+def deepcopy_except_path(doc: Any, path: Any) -> Any:
+    """
+    `copy.deepcopy(doc)` of a Swagger/OpenAPI document, except that the path items other than
+    doc["paths"][path] are the input's own objects; or None when that is not provably the same.
+
+    For a caller that changes the copy only under paths[path] and outside "paths", and that keeps
+    `doc` unchanged or drops it. A shared item is then what a deepcopy would give if no one else
+    can reach it and the deepcopy would not change it: nothing outside the item refers to any
+    container in it (see `_exclusive_containers`, run on "paths" without paths[path]), and every
+    Py27Dict in it has a key table known to re-add to itself. Everything else is copied by
+    copy.deepcopy, with a memo that maps each shared item to itself.
+    """
+    paths: Any = dict.get(doc, "paths") if path is not None and type(doc) in (dict, Py27Dict) else None
+    # "paths" must have a single holder: doc
+    if not _EXACT_REFCOUNTS or type(paths) not in (dict, Py27Dict) or sys.getrefcount(paths) != _HELD_ONCE:
+        return None
+    nodes = _exclusive_containers(paths, skip=path)
+    if nodes is None:
+        return None
+    for x in nodes:
+        if type(x) is Py27Dict:
+            if x.keylist._readd_is_same is None:
+                x.keylist.__deepcopy__({})  # type: ignore[no-untyped-call]  # finds out
+            if not x.keylist._readd_is_same:
+                return None
+    return copy.deepcopy(doc, {id(item): item for key, item in dict.items(paths) if key != path})
+
+
+def _exclusive_containers(root: Any, skip: Any = None) -> list[Any] | None:
+    """
+    Every container below `root` (leaving out root[skip]), and every Py27Dict key table in it, if
+    each one is referenced only from inside that tree and the tree holds nothing but dicts, lists,
+    Py27Dicts with no other attributes, and keys and leaves that copy.deepcopy returns as they are.
+    Otherwise None.
+    """
+    found = _containers(root, skip)
+    if found is None:
+        return None
+    nodes, inside = found
+    # Besides its references from inside `root`, each node is held once more, by `nodes`.
+    if any(sys.getrefcount(x) - _HELD_ONCE != inside[id(x)] for x in nodes.values()):
+        return None
+    return list(nodes.values())
+
+
+def _containers(root: Any, skip: Any) -> tuple[dict[int, Any], dict[int, int]] | None:
+    """The walk of `_exclusive_containers`: the nodes by id, and the references to each from
+    inside `root`. (Its own locals must be gone before the counts are read.)"""
+    nodes: dict[int, Any] = {}
+    inside: dict[int, int] = {}  # references from inside `root`, by id
+    stack = [root]
+    while stack:
+        x = stack.pop()
+        if type(x) is list:
+            children: Any = x
+        else:
+            if type(x) is Py27Dict:
+                attrs = x.__dict__
+                if len(attrs) != 1 or type(attrs.get("keylist")) is not Py27Keys:
+                    return None
+                nodes[id(x.keylist)] = x.keylist
+                inside[id(x.keylist)] = 1
+            for k in dict.keys(x):
+                if type(k) not in _DEEPCOPY_RETURNS_SAME:
+                    return None
+            children = dict.values(x) if x is not root or skip is None else [v for k, v in dict.items(x) if k != skip]
+        for c in children:
+            t = type(c)
+            if t in _DEEPCOPY_RETURNS_SAME:
+                continue
+            if t is not dict and t is not list and t is not Py27Dict:
+                return None
+            i = id(c)
+            if i in inside:
+                inside[i] += 1
+            else:
+                inside[i] = 1
+                nodes[i] = c
+                stack.append(c)
+    return nodes, inside
 
 
 def _convert_to_py27_type(original):  # type: ignore[no-untyped-def]
