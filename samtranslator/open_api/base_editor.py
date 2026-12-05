@@ -33,7 +33,9 @@ class BaseEditor:
 
     def _before_path_write(self, path: Any) -> None:
         """
-        Every method that writes under paths[path] calls this first.
+        Any method that writes under a path item must call this first, with that item's path. (The
+        test that checks this finds the writers by their source text, so it cannot flag a helper
+        that reaches path items another way.)
 
         A read-only editor refuses. An editor that shares the other path items with its input document
         (`edits_only_path`, see `deepcopy_except_path`) copies them all before a write to one of them,
