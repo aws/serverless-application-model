@@ -1041,6 +1041,15 @@ class TestDeepcopyInPlace(TestCase):
 
 
 class TestDeepcopyInPlaceRefuses(TestCase):
+    # These tests keep no reference into `doc` (only weakrefs) except the outside reference under
+    # test, and check that the same document is accepted once that reference is gone.
+
+    @skipUnless(_EXACT_REFCOUNTS, "the proof is switched off on this interpreter")
+    def test_no_outside_reference(self):
+        doc = _api_doc()  # held once, by this variable, as the editors hold it
+        self.assertTrue(deepcopy_in_place(doc))
+
+    @skipUnless(_EXACT_REFCOUNTS, "the proof is switched off on this interpreter")
     def test_any_outside_reference(self):
         def outside_refs(doc):
             return [
@@ -1058,24 +1067,30 @@ class TestDeepcopyInPlaceRefuses(TestCase):
             doc = _api_doc()
             held = outside_refs(doc)[i]
             before = _state(doc)
-            keylists = [x.keylist for x in [doc, doc["paths"], doc["list"][0]]]
+            keylists = [weakref.ref(x.keylist) for x in [doc, doc["paths"], doc["list"][0]]]  # no references
             self.assertFalse(deepcopy_in_place(doc), i)
             self.assertEqual(_state(doc), before, i)
-            self.assertEqual([x.keylist for x in [doc, doc["paths"], doc["list"][0]]], keylists)
+            # the same tables (Py27Keys.__eq__ compares only key order); no loop variable keeps a node
+            same = [x.keylist is keys() for x, keys in zip([doc, doc["paths"], doc["list"][0]], keylists)]
+            self.assertEqual(same, [True, True, True], i)
             del held
+            self.assertTrue(deepcopy_in_place(doc), i)  # refused for that reference alone
 
+    @skipUnless(_EXACT_REFCOUNTS, "the proof is switched off on this interpreter")
     def test_root_held_elsewhere(self):
         doc = _api_doc()
         other = doc
         self.assertFalse(deepcopy_in_place(doc))
         del other
+        self.assertTrue(deepcopy_in_place(doc))
 
     def test_other_types(self):
-        for odd in [(1, 2), {1, 2}, b"x", object(), type("S", (str,), {})("s"), type("D", (dict,), {})()]:
+        # each value is made in the loop, so only `doc` holds it (a list of values would hold them too)
+        odd_types = [tuple, set, bytes, object, type("S", (str,), {}), type("D", (dict,), {})]
+        for odd_type in odd_types:
             doc = _api_doc()
-            doc["paths"]["/b"]["plain"].append(odd)
-            del odd
-            self.assertFalse(deepcopy_in_place(doc))
+            doc["paths"]["/b"]["plain"].append(odd_type())
+            self.assertFalse(deepcopy_in_place(doc), odd_type)
         doc = _api_doc()
         doc["paths"]["/a"]["get"].extra = 1
         self.assertFalse(deepcopy_in_place(doc))
@@ -1177,11 +1192,29 @@ class TestDeepcopyExceptPathRefuses(TestCase):
         doc["paths"]["/a"]["get"]["security"] = _reordering_dict()
         self.assertIsNone(deepcopy_except_path(doc, "/b"))
 
+    @skipUnless(_EXACT_REFCOUNTS, "the proof is switched off on this interpreter")
     def test_outside_references(self):
-        doc = _paths_doc()
-        held = doc["paths"]["/a"]["get"]["responses"]["200"]
-        self.assertIsNone(deepcopy_except_path(doc, "/b"))
-        del held
+        def outside_refs(doc):
+            item = doc["paths"]["/a"]
+            return [
+                doc["paths"],
+                item,
+                item.keylist,
+                item["get"],
+                item["get"]["responses"]["200"],
+                item["get"]["responses"]["200"][1],
+                doc["paths"]["/c"]["get"].keylist,
+            ]
+
+        self.assertIsNotNone(deepcopy_except_path(_paths_doc(), "/b"))  # no outside reference
+        for i in range(len(outside_refs(_paths_doc()))):
+            doc = _paths_doc()
+            held = outside_refs(doc)[i]
+            self.assertIsNone(deepcopy_except_path(doc, "/b"), i)
+            del held
+            self.assertIsNotNone(deepcopy_except_path(doc, "/b"), i)  # refused for that reference alone
+
+    def test_shared_with_the_copied_path_or_outside_paths(self):
         doc = _paths_doc()
         doc["paths"]["/b"]["alias"] = doc["paths"]["/a"]["get"]  # shared with the copied path
         self.assertIsNone(deepcopy_except_path(doc, "/b"))
@@ -1191,10 +1224,6 @@ class TestDeepcopyExceptPathRefuses(TestCase):
         doc = _paths_doc()
         doc["x-paths"] = doc["paths"]
         self.assertIsNone(deepcopy_except_path(doc, "/b"))
-        doc = _paths_doc()
-        held = doc["paths"]
-        self.assertIsNone(deepcopy_except_path(doc, "/b"))
-        del held
 
     def test_other_types_and_no_path(self):
         doc = _paths_doc()
