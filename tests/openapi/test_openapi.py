@@ -336,13 +336,6 @@ class TestOpenApiEditor_openapi_property(TestCase):
         self.assertEqual({"/foo": {"get": {}}}, editor.openapi["paths"])
         self.assertEqual({}, input["paths"])  # Editor works on a diff copy of input
 
-    def test_take_openapi_is_openapi(self):
-        editor = OpenApiEditor({"openapi": "3.0.1", "paths": {}})
-        editor.add_path("/foo", "get")
-        taken = editor.take_openapi()
-        self.assertEqual(editor.openapi, taken)
-        self.assertIsNot(taken, editor.take_openapi())  # a copy each time; the editor stays usable
-
 
 class TestOpenApiEditor_is_valid(TestCase):
     @parameterized.expand(

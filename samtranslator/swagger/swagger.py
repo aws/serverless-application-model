@@ -1224,13 +1224,6 @@ class SwaggerEditor(BaseEditor):
 
         return _deepcopy(self._doc)
 
-    def take_swagger(self) -> dict[str, Any]:
-        """
-        Kept for compatibility: `.swagger`, for a caller that drops the editor right after. The editors
-        no longer use it; it returns the same copy as `.swagger`, and the editor stays usable.
-        """
-        return self.swagger
-
     @staticmethod
     def is_valid(data: Any) -> bool:
         """

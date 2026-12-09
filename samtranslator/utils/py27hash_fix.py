@@ -653,26 +653,6 @@ class Py27Dict(dict):  # type: ignore[type-arg]
         return self[key]
 
 
-def deepcopy_in_place(doc: Any) -> bool:
-    """
-    Kept for compatibility; the editors no longer use it. Would turn `doc` into what `copy.deepcopy(doc)`
-    returns, in place, and return True, when no later reader can tell the difference; returns False, which
-    leaves `doc` as it was, whenever that is not proven. It now always returns False: the caller makes the
-    deep copy itself.
-    """
-    return False
-
-
-def deepcopy_except_path(doc: Any, path: Any) -> Any:
-    """
-    Kept for compatibility; the editors no longer use it. Would return `copy.deepcopy(doc)` of a
-    Swagger/OpenAPI document that shares the path items other than doc["paths"][path] with `doc`, or None
-    when that is not proven the same as a deepcopy. It now always returns None: the caller makes the deep
-    copy itself. CowPaths shares path items between copies instead.
-    """
-    return None
-
-
 # Copy-on-write path items for the API editors, so that the deep copy each editor makes of its document does
 # not copy every path item again. See CowPaths.
 

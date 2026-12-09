@@ -538,13 +538,6 @@ class OpenApiEditor(BaseEditor):
 
         return _deepcopy(self._doc)
 
-    def take_openapi(self) -> dict[str, Any]:
-        """
-        Kept for compatibility: `.openapi`, for a caller that drops the editor right after. The editors
-        no longer use it; it returns the same copy as `.openapi`, and the editor stays usable.
-        """
-        return self.openapi
-
     @staticmethod
     def is_valid(data: Any) -> bool:
         """

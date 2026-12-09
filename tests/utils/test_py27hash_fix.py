@@ -10,8 +10,6 @@ from samtranslator.utils.py27hash_fix import (
     Py27LongInt,
     Py27UniStr,
     _convert_to_py27_type,
-    deepcopy_except_path,
-    deepcopy_in_place,
     to_py27_compatible_template,
 )
 
@@ -1034,12 +1032,3 @@ def _api_doc():
     doc["paths"]["/b"] = {"plain": [1, Py27UniStr("u"), None, {"x": True}], "n": Py27LongInt(2**70)}
     doc["list"] = [_reordering_dict(), [], 1.5]
     return doc
-
-
-class TestKeptDeepcopyHelpers(TestCase):
-    def test_they_decline_and_leave_the_document_alone(self):
-        doc = _api_doc()
-        before = _state(doc)
-        self.assertFalse(deepcopy_in_place(doc))
-        self.assertIsNone(deepcopy_except_path(doc, "/a"))
-        self.assertEqual(before, _state(doc))

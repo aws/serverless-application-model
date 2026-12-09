@@ -632,13 +632,6 @@ class TestSwaggerEditor_swagger_property(TestCase):
         self.assertEqual({"/foo": {"get": {}}}, editor.swagger["paths"])
         self.assertEqual({}, input["paths"])  # Editor works on a diff copy of input
 
-    def test_take_swagger_is_swagger(self):
-        editor = SwaggerEditor({"swagger": "2.0", "paths": {}})
-        editor.add_path("/foo", "get")
-        taken = editor.take_swagger()
-        self.assertEqual(editor.swagger, taken)
-        self.assertIsNot(taken, editor.take_swagger())  # a copy each time; the editor stays usable
-
 
 class TestSwaggerEditor_is_valid(TestCase):
     @parameterized.expand(
