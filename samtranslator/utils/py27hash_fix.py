@@ -4,9 +4,8 @@ import copy
 import ctypes
 import json
 import logging
-import sys
-from collections.abc import Iterator
-from typing import Any, cast
+from collections.abc import Callable, Iterator
+from typing import Any, NoReturn, cast
 
 from samtranslator.parser.parser import Parser
 from samtranslator.third_party.py27hash.hash import Hash
@@ -654,130 +653,309 @@ class Py27Dict(dict):  # type: ignore[type-arg]
         return self[key]
 
 
-# The ownership proofs below count references with sys.getrefcount, which is exact only on CPython
-# with the GIL before 3.14 (3.14 borrows some references, and free-threaded builds defer some
-# counts). Elsewhere the proofs always fail, and callers copy as before.
-_EXACT_REFCOUNTS = (
-    sys.implementation.name == "cpython"
-    and sys.version_info < (3, 14)
-    and getattr(sys, "_is_gil_enabled", lambda: True)()
-)
-# sys.getrefcount(x) for an x with a single holder, read in a function that has x in a variable:
-# the holder, that variable and getrefcount's argument.
-_HELD_ONCE = 3
-# The same when that variable is a parameter: before 3.11, the caller's value stack also keeps the
-# argument for the length of a Python-to-Python call (3.11 moves it into the callee's frame).
-_HELD_ONCE_AS_ARGUMENT = _HELD_ONCE + 1 if sys.version_info < (3, 11) else _HELD_ONCE
+# Copy-on-write path items for the API editors, so that the deep copy each editor makes of its document does
+# not copy every path item again. See CowPaths.
 
 
-def deepcopy_in_place(doc: Any) -> bool:
+def _refuse(*_args: Any, **_kwargs: Any) -> NoReturn:
+    raise RuntimeError("CowPaths storage read directly; use the mapping methods")
+
+
+class _Lazy:
     """
-    Turns `doc` into what `copy.deepcopy(doc)` would return, in place, and returns True, when no
-    later reader can tell the difference. Otherwise returns False and leaves `doc` as it was.
-
-    The caller must hold `doc` through a single reference, which it replaces with the result.
-    No later reader can tell the difference when nothing outside `doc` refers to any container in
-    it (see `_exclusive_containers`): the copy's fresh containers then cannot be told from the
-    originals, and the one thing a deepcopy changes is each Py27Dict's key table, which
-    `Py27Keys.__deepcopy__` re-adds and so may reorder. That re-add is done here, except for tables
-    known to give themselves back. Plain dicts and lists keep their order, as in a deepcopy, and a
-    container held twice inside `doc` stays shared, as the deepcopy memo keeps it.
+    The storage value of a CowPaths item that is still frozen. Only `is _LAZY` may touch it: every other
+    use raises, so code that reads CowPaths storage past its methods fails instead of going on with a
+    wrong value. That includes attribute access, and so isinstance() against any other class (it falls
+    back to __class__, and only an AttributeError is swallowed), copy and pickle (they look up
+    __deepcopy__/__reduce_ex__ on the object), and json (its error message reads __class__). Operators
+    it does not define (`<`, `+`, `[k]`) already raise TypeError. Name it with `_storage_repr`.
     """
-    if (
-        not _EXACT_REFCOUNTS
-        or type(doc) not in (dict, list, Py27Dict)
-        or sys.getrefcount(doc) != _HELD_ONCE_AS_ARGUMENT
-    ):
-        return False
-    nodes = _exclusive_containers(doc)
-    if nodes is None:
-        return False
-    for x in [doc, *nodes]:
-        if type(x) is Py27Dict and not x.keylist._readd_is_same:
-            x.keylist = x.keylist.__deepcopy__({})  # type: ignore[no-untyped-call]
+
+    __slots__ = ()
+    __getattribute__ = __bool__ = __eq__ = __ne__ = __hash__ = _refuse
+    __iter__ = __len__ = __repr__ = __str__ = __format__ = _refuse
+    __reduce__ = __reduce_ex__ = __copy__ = __deepcopy__ = _refuse
+
+
+_LAZY = _Lazy()
+
+
+def _storage_repr(value: Any) -> str:
+    """repr() of one CowPaths storage value, for debugging: _LAZY itself refuses repr()."""
+    return "<frozen path item>" if value is _LAZY else repr(value)
+
+
+class _Frozen:
+    """
+    One frozen path item of CowPaths: `item`, an object nothing outside CowPaths can reach, which
+    copy.deepcopy copies to a tree just like itself (`_copies_to_itself`); and `ok`, the cached verdict of
+    the editors' path-item check on it (None: not run yet). Shared by every copy that has not read the
+    item, and never changed (`ok` aside).
+    """
+
+    __slots__ = ("item", "ok")
+
+    def __init__(self, item: Any) -> None:
+        self.item = item
+        self.ok: bool | None = None
+
+
+def _unshared(items: list[Any], memo: dict[int, Any]) -> bool:
+    """
+    Whether copying each of `items` with a deepcopy of its own gives what one copy.deepcopy of them all,
+    with `memo`, would give: no object the deepcopy memo would keep shared (anything but the leaves
+    copy.deepcopy returns as they are) is reached twice from `items` or is already in `memo`. That
+    includes a Py27Dict: copy.deepcopy memoizes what `Py27Dict.__deepcopy__` returns, so a Py27Dict
+    reached twice stays shared in a deepcopy. Only dicts, lists and
+    Py27Dicts are walked into.
+    """
+    seen: set[int] = set()
+    stack = list(items)
+    while stack:
+        x = stack.pop()
+        t = type(x)
+        if t in _DEEPCOPY_RETURNS_SAME:
+            continue
+        i = id(x)
+        if i in seen or i in memo:
+            return False
+        seen.add(i)
+        if t is list:
+            stack.extend(x)
+        elif t is dict or t is Py27Dict:
+            stack.extend(dict.values(x))
     return True
 
 
-def deepcopy_except_path(doc: Any, path: Any) -> Any:
+def _copies_to_itself(x: Any) -> bool:
     """
-    `copy.deepcopy(doc)` of a Swagger/OpenAPI document, except that the path items other than
-    doc["paths"][path] are the input's own objects; or None when that is not provably the same.
-
-    For a caller that changes the copy only under paths[path] and outside "paths", and that keeps
-    `doc` unchanged or drops it. A shared item is then what a deepcopy would give if no one else
-    can reach it and the deepcopy would not change it: nothing outside the item refers to any
-    container in it (see `_exclusive_containers`, run on "paths" without paths[path]), and every
-    Py27Dict in it has a key table known to re-add to itself. Everything else is copied by
-    copy.deepcopy, with a memo that maps each shared item to itself.
+    Whether copy.deepcopy(x) builds a tree just like `x` (`x` holds no container twice): only dicts, lists
+    and Py27Dicts whose one attribute is a key table that re-adds to itself (`Py27Keys._readd_is_same`,
+    found out and cached here), with keys and leaves that copy.deepcopy returns as they are.
     """
-    paths: Any = dict.get(doc, "paths") if path is not None and type(doc) in (dict, Py27Dict) else None
-    # "paths" must have a single holder: doc
-    if not _EXACT_REFCOUNTS or type(paths) not in (dict, Py27Dict) or sys.getrefcount(paths) != _HELD_ONCE:
-        return None
-    nodes = _exclusive_containers(paths, skip=path)
-    if nodes is None:
-        return None
-    for x in nodes:
-        if type(x) is Py27Dict:
-            if x.keylist._readd_is_same is None:
-                x.keylist.__deepcopy__({})  # type: ignore[no-untyped-call]  # finds out
-            if not x.keylist._readd_is_same:
-                return None
-    return copy.deepcopy(doc, {id(item): item for key, item in dict.items(paths) if key != path})
-
-
-def _exclusive_containers(root: Any, skip: Any = None) -> list[Any] | None:
-    """
-    Every container below `root` (leaving out root[skip]), and every Py27Dict key table in it, if
-    each one is referenced only from inside that tree and the tree holds nothing but dicts, lists,
-    Py27Dicts with no other attributes, and keys and leaves that copy.deepcopy returns as they are.
-    Otherwise None.
-    """
-    found = _containers(root, skip)
-    if found is None:
-        return None
-    nodes, inside = found
-    # Besides its references from inside `root`, each node is held once more, by `nodes`.
-    if any(sys.getrefcount(x) - _HELD_ONCE != inside[id(x)] for x in nodes.values()):
-        return None
-    return list(nodes.values())
-
-
-def _containers(root: Any, skip: Any) -> tuple[dict[int, Any], dict[int, int]] | None:
-    """The walk of `_exclusive_containers`: the nodes by id, and the references to each from
-    inside `root`. (Its own locals must be gone before the counts are read.)"""
-    nodes: dict[int, Any] = {}
-    inside: dict[int, int] = {}  # references from inside `root`, by id
-    stack = [root]
+    stack = [x]
     while stack:
         x = stack.pop()
-        if type(x) is list:
-            children: Any = x
-        else:
-            if type(x) is Py27Dict:
-                attrs = x.__dict__
-                if len(attrs) != 1 or type(attrs.get("keylist")) is not Py27Keys:
-                    return None
-                nodes[id(x.keylist)] = x.keylist
-                inside[id(x.keylist)] = 1
-            for k in dict.keys(x):
-                if type(k) not in _DEEPCOPY_RETURNS_SAME:
-                    return None
-            children = dict.values(x) if x is not root or skip is None else [v for k, v in dict.items(x) if k != skip]
-        for c in children:
-            t = type(c)
-            if t in _DEEPCOPY_RETURNS_SAME:
-                continue
-            if t is not dict and t is not list and t is not Py27Dict:
-                return None
-            i = id(c)
-            if i in inside:
-                inside[i] += 1
-            else:
-                inside[i] = 1
-                nodes[i] = c
-                stack.append(c)
-    return nodes, inside
+        t = type(x)
+        if t in _DEEPCOPY_RETURNS_SAME:
+            continue
+        if t is list:
+            stack.extend(x)
+            continue
+        if t is Py27Dict:
+            attrs = x.__dict__
+            keylist = attrs.get("keylist")
+            if len(attrs) != 1 or type(keylist) is not Py27Keys:
+                return False
+            if keylist._readd_is_same is None:
+                keylist.__deepcopy__({})  # type: ignore[no-untyped-call]  # finds out
+            if not keylist._readd_is_same:
+                return False
+        elif t is not dict:
+            return False
+        for k in dict.keys(x):
+            if type(k) not in _DEEPCOPY_RETURNS_SAME:
+                return False
+        stack.extend(dict.values(x))
+    return True
+
+
+class CowPaths(Py27Dict):
+    """
+    The "paths" of a Swagger/OpenAPI document, as a Py27Dict whose path items are shared copy-on-write
+    between deep copies.
+
+    The dict's own storage holds every key, so len, `in`, json and C code that sizes the dict see the real
+    thing, and `keylist` is the usual Python 2.7 key table. A storage value is either the item's real
+    object (read or written since the last copy: its key is in `_mat`) or `_LAZY`, for an item frozen in
+    `_frozen`. Reading a frozen item gives copy.deepcopy of its frozen object: a tree just like it, which is
+    what a deepcopy of the whole document would have built.
+
+    `copy.deepcopy` freezes a deepcopy of each item read since the last copy and shares every other frozen
+    item, so it costs O(items read), plus O(keys) of C work and the key table's copy, instead of a walk of
+    the whole document. A read item whose deepcopy would not copy to itself is not frozen: the copy gets
+    that deepcopy as its own real value. When the read items share a container with each other or with
+    the memo (a deepcopy would keep it shared), the copy is a plain Py27Dict deepcopy.
+
+    Frozen objects never leave this class: a read gets a fresh copy, and a copy freezes a copy of a read
+    item, never the item itself. Nothing may read the storage past these methods (`dict.get(paths, k)`,
+    `dict.items(paths)`): it would see `_LAZY`, which raises on any use but `is`. Enforced by
+    tests/utils/test_cow_paths_invariants.py: every dict method is overridden or vetted, no code outside
+    this module calls dict's methods unbound, and an event reads at most 2 frozen items.
+    """
+
+    # Shared by copies, so never changed in place: a copy that freezes items makes a new one. May hold
+    # stale entries for keys read, written or removed since; only keys whose storage value is _LAZY are
+    # looked up.
+    _frozen: dict[Any, _Frozen]
+    _mat: set[Any]
+    # The frozen keys whose item is not known to pass the editors' path-item check (keys_to_check).
+    _pending: set[Any]
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._frozen = {}
+        self._mat = set()
+        self._pending = set()
+        super().__init__(*args, **kwargs)
+
+    @classmethod
+    def adopt(cls, paths: Py27Dict) -> Py27Dict:
+        """
+        A CowPaths with the items and the key table of `paths`, a Py27Dict nothing else refers to (an
+        editor's own fresh copy). Returns `paths` itself when it has other attributes than its key table.
+        """
+        if type(paths) is not Py27Dict or paths.__dict__.keys() != {"keylist"}:
+            return paths
+        new = cls.__new__(cls)
+        new.keylist = paths.keylist
+        new._frozen = {}
+        new._mat = set(dict.keys(paths))
+        new._pending = set()
+        dict.update(new, dict.items(paths))  # storage order, as a copy keeps it
+        return new
+
+    def __getitem__(self, key: Any) -> Any:
+        v = dict.__getitem__(self, key)
+        if v is _LAZY:
+            v = copy.deepcopy(self._frozen[key].item)
+            dict.__setitem__(self, key, v)
+            self._mat.add(key)
+            self._pending.discard(key)
+        return v
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        return self[key] if key in self else default  # noqa: SIM401  (this is get)
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        super().__setitem__(key, value)  # type: ignore[no-untyped-call]
+        self._mat.add(key)
+        self._pending.discard(key)
+
+    def __delitem__(self, key: Any) -> None:
+        super().__delitem__(key)  # type: ignore[no-untyped-call]
+        self._mat.discard(key)
+        self._pending.discard(key)
+
+    def clear(self) -> None:
+        super().clear()
+        self._frozen = {}
+        self._mat = set()
+        self._pending = set()
+
+    def pop(self, key, default=None):  # type: ignore[no-untyped-def]
+        if key not in self:
+            return default
+        value = self[key]
+        del self[key]
+        return value
+
+    def _as_py27dict(self) -> Py27Dict:
+        """A Py27Dict with this key table (the same object) and the same items, every one read."""
+        new = Py27Dict.__new__(Py27Dict)
+        new.keylist = self.keylist
+        for k in list(dict.keys(self)):  # storage order, as a copy keeps it
+            dict.__setitem__(new, k, self[k])
+        return new
+
+    def __copy__(self) -> Py27Dict:
+        return self.copy()
+
+    def __reduce_ex__(self, protocol):  # type: ignore[no-untyped-def]
+        return self._as_py27dict().__reduce_ex__(protocol)
+
+    def __reduce__(self):  # type: ignore[no-untyped-def]
+        return self._as_py27dict().__reduce__()  # type: ignore[no-untyped-call]
+
+    # dict union, as on the equivalent Py27Dict. `|` and `|=` are dict's C code: today `|` reads a dict
+    # subclass that overrides __iter__ through keys() and __getitem__, but `|=` writes the storage past
+    # __setitem__ (so past the key table and `_mat`).
+    def __or__(self, other: Any) -> Any:
+        if not isinstance(other, dict):
+            return NotImplemented
+        return dict.__or__(self._as_py27dict(), other)
+
+    def __ror__(self, other: Any) -> Any:
+        if not isinstance(other, dict):
+            return NotImplemented
+        return dict.__or__(other, self._as_py27dict())
+
+    def __ior__(self, other: Any) -> "CowPaths":
+        self.update(other)  # type: ignore[no-untyped-call]
+        return self
+
+    def __eq__(self, other: object) -> bool:
+        for k in self:
+            self[k]  # read
+        if isinstance(other, CowPaths):
+            for k in other:
+                other[k]
+        return dict.__eq__(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def keys_to_check(self, passes: Callable[[Any], bool]) -> list[Any]:
+        """
+        The keys, in Python 2.7 order, whose item the editors' path-item check must still see: every item
+        read or written since the last copy, and every frozen item that `passes` (that check, run on the
+        frozen object, which it must only read) refuses. The verdict is cached on the frozen item, which
+        the copies that have not read it share, so each item is checked once.
+        """
+        pending = self._pending
+        for k in list(pending):
+            frozen = self._frozen[k]
+            if frozen.ok is None:
+                frozen.ok = passes(frozen.item)
+            if frozen.ok:
+                pending.discard(k)
+        if not pending and not self._mat:
+            return []
+        return [k for k in self.keylist if k in pending or k in self._mat]
+
+    def __deepcopy__(self, memo):  # type: ignore[no-untyped-def]
+        frozen, pending, own = self._frozen, set(self._pending), {}
+        if self._mat:
+            keys = list(self._mat)
+            items = [dict.__getitem__(self, k) for k in keys]
+            if not _unshared(items, memo):
+                return copy.deepcopy(self._as_py27dict(), memo)
+            frozen = dict(frozen)
+            fresh: dict[int, Any] = {}  # one memo for the items: none shares anything with another
+            for k, item in zip(keys, items, strict=True):
+                c = copy.deepcopy(item, fresh)
+                if _copies_to_itself(c):
+                    frozen[k] = _Frozen(c)
+                    pending.add(k)
+                else:
+                    own[k] = c
+        new = CowPaths.__new__(CowPaths)
+        new.keylist = copy.deepcopy(self.keylist, memo)
+        new._frozen = frozen
+        new._mat = set(own)
+        new._pending = pending
+        dict.update(new, dict.fromkeys(dict.keys(self), _LAZY))
+        for k, c in own.items():
+            dict.__setitem__(new, k, c)
+        return new
+
+
+# The class adopt_paths uses, and every copy-on-write paths class the editors recognize.
+PATHS_CLASS: Any = CowPaths
+COW_PATHS_TYPES: tuple[type, ...] = (CowPaths,)
+
+
+def adopt_paths(doc: dict[str, Any]) -> Any:
+    """
+    Gives an editor's own fresh copy `doc` copy-on-write paths (`CowPaths`), and returns doc["paths"].
+    """
+    paths = doc["paths"]
+    if type(paths) is Py27Dict:
+        cow = PATHS_CLASS.adopt(paths)
+        if cow is not paths:
+            doc["paths"] = paths = cow
+    return paths
 
 
 def _convert_to_py27_type(original):  # type: ignore[no-untyped-def]
