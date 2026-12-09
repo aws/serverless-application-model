@@ -970,6 +970,44 @@ class TestPy27KeysCopyTable(TestCase):
         self.assertEqual(_table(copy.deepcopy(keys)), _table(_readd(keys)))
 
 
+class TestPy27KeysAddAll(TestCase):
+    """Py27Keys._add_all is add() one key at a time on a new table, slot for slot."""
+
+    def test_matches_add_one_by_one(self):
+        rng = random.Random(46)
+        pool = (
+            [f"/path{i}" for i in range(3000)]
+            + [Py27UniStr(f"/u{i}") for i in range(500)]
+            + [Py27LongInt(i) for i in range(50)]
+            + [0.5, 2.5]
+        )
+        # 5/6, 21/22, 85/86, 341/342: either side of a resize
+        for n in [0, 1, 5, 6, 21, 22, 85, 86, 341, 342, 1000, 2500]:
+            for _ in range(3):
+                keys = rng.sample(pool, n)
+                got = Py27Keys()
+                got._add_all(keys)
+                self.assertEqual(_table(got), _table(_readd(keys)), n)
+                self.assertEqual(list(got), list(_readd(keys)), n)
+
+    def test_large_table_grows_by_two(self):
+        keys = [f"k{i}" for i in range(60000)]  # above _LARGE_DICT_SIZE_THRESHOLD
+        got = Py27Keys()
+        got._add_all(keys)
+        self.assertEqual(_table(got), _table(_readd(keys)))
+
+    def test_deepcopy_of_a_table_with_dummies(self):
+        rng = random.Random(7)
+        for _ in range(50):
+            keys = Py27Keys()
+            names = [f"/p{i}" for i in range(rng.randrange(1, 400))]
+            for k in names:
+                keys.add(k)
+            for k in rng.sample(names, len(names) // 3):
+                keys.remove(k)
+            self.assertEqual(_table(copy.deepcopy(keys)), _table(_readd(keys)))
+
+
 def _state(x):
     """Everything a later reader can see: types, values, iteration order and every Py27Keys table."""
     if isinstance(x, Py27Dict):

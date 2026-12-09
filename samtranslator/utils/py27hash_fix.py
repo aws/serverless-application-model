@@ -159,6 +159,17 @@ class Py27LongInt(long_int_type):
 _DEEPCOPY_RETURNS_SAME = frozenset([str, Py27UniStr, int, bool, float, type(None), Py27LongInt])
 
 
+def _free_slot(order: dict[int, Any], h: int, mask: int) -> int:
+    """`Py27Keys._get_key_idx` of a key with hash `h` that is not in a table with no DUMMY slots."""
+    i = h & mask
+    walker, perturb = i, h
+    while i in order:
+        walker = (walker << 2) + walker + perturb + 1
+        i = walker & mask
+        perturb >>= PERTURB_SHIFT
+    return i
+
+
 class Py27Keys:  # noqa: PLW1641
     """
     A class for tracking keys based on based on Python 2.7 order.
@@ -197,10 +208,12 @@ class Py27Keys:  # noqa: PLW1641
             ret._readd_is_same = True
             return ret
         ret = Py27Keys()
-        for k in self:
-            if k is self.DUMMY:
-                continue
-            ret.add(copy.deepcopy(k, memo))  # type: ignore[no-untyped-call]
+        keys = self.keys()
+        if all(type(k) in _DEEPCOPY_RETURNS_SAME for k in keys):
+            ret._add_all(keys)  # copy.deepcopy(k, memo) is k
+        else:
+            for k in keys:
+                ret.add(copy.deepcopy(k, memo))  # type: ignore[no-untyped-call]
         # The same table means slot for slot (keys and dummies), with the same size, fill and mask,
         # and only keys that copy.deepcopy returns as they are: then every later add, remove, copy
         # and deepcopy behaves the same on both.
@@ -209,6 +222,39 @@ class Py27Keys:  # noqa: PLW1641
         if self._readd_is_same:
             ret._readd_is_same = True
         return ret
+
+    def _add_all(self, keys: list[Any]) -> None:
+        """
+        `add(k)` for each of `keys`, in order, on this new, empty table, in one loop: the same slots,
+        size, fill and mask. The keys come from one table, so no two are equal, and a new table has no
+        DUMMY slots, so each key takes the first free slot on its probe path and fill always equals size.
+        """
+        mask = self.mask
+        order: dict[int, Any] = {}
+        hashes: dict[int, int] = {}  # by slot
+        for k in keys:
+            h = k._get_py27_hash() if isinstance(k, Py27UniStr) else ctypes.c_size_t(Hash.hash(k)).value
+            i = _free_slot(order, h, mask)
+            order[i] = k
+            hashes[i] = h
+            size = len(order)
+            if size * 3 >= (mask + 1) * 2:  # _resize
+                request = size * (2 if size > self._LARGE_DICT_SIZE_THRESHOLD else 4)
+                newsize = MINSIZE
+                while newsize <= request:
+                    newsize <<= 1
+                mask = newsize - 1
+                old, old_hashes = order, hashes
+                order, hashes = {}, {}
+                for j in sorted(old):
+                    h = old_hashes[j]
+                    i = _free_slot(order, h, mask)
+                    order[i] = old[j]
+                    hashes[i] = h
+        self.keyorder = order
+        self.size = self.fill = len(order)
+        self.mask = mask
+        self._readd_is_same = None
 
     def _get_key_idx(self, k):  # type: ignore[no-untyped-def]
         """Gets insert location for k"""
