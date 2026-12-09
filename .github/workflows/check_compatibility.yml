@@ -5,6 +5,9 @@ on:
   merge_group:
     types: [checks_requested]
 
+permissions:
+  contents: read
+
 jobs:
   check-compatibility:
     runs-on: ubuntu-latest
@@ -28,10 +31,21 @@ jobs:
           # So we are using the same bin/public_interface.py to process old/new codebase.
           cp bin/public_interface.py "${{ runner.temp }}"/public_interface.py
 
-      - name: Checkout the base
+      # Compare with the latest release, not with the base branch: only what was released is public, so a
+      # routine added on develop and not released yet can still change or go away.
+      - name: Find the latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh release view --repo "${{ github.repository }}" --json tagName --jq .tagName)"
+          echo "Latest release: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the latest release
         uses: actions/checkout@v7
         with:
-          ref: "${{ github.base_ref }}"
+          ref: "refs/tags/${{ steps.release.outputs.tag }}"
 
       - name: Extract original public interfaces
         run: |
