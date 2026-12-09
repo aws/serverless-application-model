@@ -1,7 +1,7 @@
 """The invariants CowPaths rests on, as tests, and the same checks for py27dict's NativePaths when py27dict is
 installed (each class-level test runs for every copy-on-write paths class available).
 
-1. A frozen item's storage value (`_LAZY`, or py27dict's `LAZY`) raises on any use but `is`.
+1. A frozen item's storage value (`_Lazy.INSTANCE`, or py27dict's `LAZY`) raises on any use but `is`.
 2. Every dict method that reads a value or writes the storage is overridden by the class, or vetted on
    Py27Dict, so a new dict method in a later Python fails here until someone looks at it. NativePaths
    inherits none from Py27Dict: py27dict.CowDict owns them all.
@@ -14,8 +14,12 @@ installed (each class-level test runs for every copy-on-write paths class availa
 
 import ast
 import copy
+import importlib
+import inspect
 import json
 import pickle
+import pkgutil
+import pydoc
 from pathlib import Path
 from unittest import TestCase, skipIf
 from unittest.mock import MagicMock, patch
@@ -25,7 +29,6 @@ from parameterized import parameterized
 from samtranslator.translator.transform import transform
 from samtranslator.utils import py27hash_fix
 from samtranslator.utils.py27hash_fix import (
-    _LAZY,
     PATHS_CLASS,
     CowPaths,
     NativePaths,
@@ -51,7 +54,7 @@ class _Impl:
 _IMPLS = {
     "CowPaths": _Impl(
         CowPaths,
-        _LAZY,
+        _Lazy.INSTANCE,
         _Lazy,
         _storage_repr,
         "CowPaths storage read directly; use the mapping methods",
@@ -158,6 +161,18 @@ class TestLoudSentinel(TestCase):
         with self.assertRaisesRegex(RuntimeError, impl.refused):
             json.dumps(dict(dict.items(cow)))
         self.assertIsInstance(cow["/a"], Py27Dict)  # through the methods: the item
+
+    def test_module_introspection_never_meets_it(self):
+        # bin/public_interface.py (the check-compatibility job) and pydoc pass every module global to an
+        # isinstance() predicate, which raises on the placeholder: no samtranslator module may hold it.
+        def predicate(obj):
+            return inspect.ismethod(obj) or inspect.isfunction(obj) or inspect.isclass(obj)
+
+        for info in pkgutil.walk_packages(samtranslator.__path__, "samtranslator."):
+            module = importlib.import_module(info.name)
+            with self.subTest(info.name):
+                inspect.getmembers(module, predicate)
+        pydoc.render_doc(py27hash_fix)
 
 
 # The attributes of `dict` (dir(dict), object's included) by where CowPaths gets them.
@@ -345,7 +360,7 @@ _ALLOWED_IN_PY27HASH_FIX = {
     "_copies_to_itself": "walks only exact dict and Py27Dict containers, never a CowPaths",
     "CowPaths.__init__": "Py27Dict.__init__, which writes through __setitem__",
     "CowPaths.adopt": "reads an exact Py27Dict, writes the new CowPaths' storage",
-    "CowPaths.__getitem__": "the one read of a storage value: `is _LAZY` first",
+    "CowPaths.__getitem__": "the one read of a storage value: `is _Lazy.INSTANCE` first",
     "CowPaths.__setitem__": "Py27Dict.__setitem__, then _mat",
     "CowPaths.__delitem__": "Py27Dict.__delitem__, then _mat",
     "CowPaths.clear": "Py27Dict.clear, then _frozen and _mat",

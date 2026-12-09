@@ -96,7 +96,7 @@ def _containers(x, out=None):
     if isinstance(x, (dict, list)):
         out[id(x)] = x
         for v in dict.values(x) if isinstance(x, dict) else x:
-            if v is not py27hash_fix._LAZY:
+            if v is not py27hash_fix._Lazy.INSTANCE:
                 _containers(v, out)
     return out
 

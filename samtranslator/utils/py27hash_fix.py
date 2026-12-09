@@ -5,7 +5,7 @@ import ctypes
 import json
 import logging
 from collections.abc import Callable, Iterator
-from typing import Any, NoReturn, cast
+from typing import Any, ClassVar, NoReturn, cast
 
 from samtranslator.parser.parser import Parser
 from samtranslator.third_party.py27hash.hash import Hash
@@ -663,26 +663,32 @@ def _refuse(*_args: Any, **_kwargs: Any) -> NoReturn:
 
 class _Lazy:
     """
-    The storage value of a CowPaths item that is still frozen. Only `is _LAZY` may touch it: every other
-    use raises, so code that reads CowPaths storage past its methods fails instead of going on with a
-    wrong value. That includes attribute access, and so isinstance() against any other class (it falls
-    back to __class__, and only an AttributeError is swallowed), copy and pickle (they look up
-    __deepcopy__/__reduce_ex__ on the object), and json (its error message reads __class__). Operators
-    it does not define (`<`, `+`, `[k]`) already raise TypeError. Name it with `_storage_repr`.
+    The storage value of a CowPaths item that is still frozen: its one instance, `_Lazy.INSTANCE`. Only
+    `is _Lazy.INSTANCE` may touch it: every other use raises, so code that reads CowPaths storage past its
+    methods fails instead of going on with a wrong value. That includes attribute access, and so
+    isinstance() against any other class (it falls back to __class__, and only an AttributeError is
+    swallowed), copy and pickle (they look up __deepcopy__/__reduce_ex__ on the object), and json (its
+    error message reads __class__). Operators it does not define (`<`, `+`, `[k]`) already raise
+    TypeError. Name it with `_storage_repr`.
+
+    The instance is a class attribute, not a module global: inspect.getmembers(module, predicate),
+    which pydoc and bin/public_interface.py run on every module, passes every global to the predicate,
+    and an isinstance() predicate would raise on it. Nothing walks the members of a private class.
     """
 
     __slots__ = ()
+    INSTANCE: ClassVar["_Lazy"]
     __getattribute__ = __bool__ = __eq__ = __ne__ = __hash__ = _refuse
     __iter__ = __len__ = __repr__ = __str__ = __format__ = _refuse
     __reduce__ = __reduce_ex__ = __copy__ = __deepcopy__ = _refuse
 
 
-_LAZY = _Lazy()
+_Lazy.INSTANCE = _Lazy()
 
 
 def _storage_repr(value: Any) -> str:
-    """repr() of one CowPaths storage value, for debugging: _LAZY itself refuses repr()."""
-    return "<frozen path item>" if value is _LAZY else repr(value)
+    """repr() of one CowPaths storage value, for debugging: _Lazy.INSTANCE itself refuses repr()."""
+    return "<frozen path item>" if value is _Lazy.INSTANCE else repr(value)
 
 
 class _Frozen:
@@ -767,8 +773,8 @@ class CowPaths(Py27Dict):
 
     The dict's own storage holds every key, so len, `in`, json and C code that sizes the dict see the real
     thing, and `keylist` is the usual Python 2.7 key table. A storage value is either the item's real
-    object (read or written since the last copy: its key is in `_mat`) or `_LAZY`, for an item frozen in
-    `_frozen`. Reading a frozen item gives copy.deepcopy of its frozen object: a tree just like it, which is
+    object (read or written since the last copy: its key is in `_mat`) or `_Lazy.INSTANCE`, for an item
+    frozen in `_frozen`. Reading a frozen item gives copy.deepcopy of its frozen object: a tree just like it, which is
     what a deepcopy of the whole document would have built.
 
     `copy.deepcopy` freezes a deepcopy of each item read since the last copy and shares every other frozen
@@ -779,14 +785,14 @@ class CowPaths(Py27Dict):
 
     Frozen objects never leave this class: a read gets a fresh copy, and a copy freezes a copy of a read
     item, never the item itself. Nothing may read the storage past these methods (`dict.get(paths, k)`,
-    `dict.items(paths)`): it would see `_LAZY`, which raises on any use but `is`. Enforced by
+    `dict.items(paths)`): it would see `_Lazy.INSTANCE`, which raises on any use but `is`. Enforced by
     tests/utils/test_cow_paths_invariants.py: every dict method is overridden or vetted, no code outside
     this module calls dict's methods unbound, and an event reads at most 2 frozen items.
     """
 
     # Shared by copies, so never changed in place: a copy that freezes items makes a new one. May hold
-    # stale entries for keys read, written or removed since; only keys whose storage value is _LAZY are
-    # looked up.
+    # stale entries for keys read, written or removed since; only keys whose storage value is
+    # _Lazy.INSTANCE are looked up.
     _frozen: dict[Any, _Frozen]
     _mat: set[Any]
     # The frozen keys whose item is not known to pass the editors' path-item check (keys_to_check).
@@ -816,7 +822,7 @@ class CowPaths(Py27Dict):
 
     def __getitem__(self, key: Any) -> Any:
         v = dict.__getitem__(self, key)
-        if v is _LAZY:
+        if v is _Lazy.INSTANCE:
             v = copy.deepcopy(self._frozen[key].item)
             dict.__setitem__(self, key, v)
             self._mat.add(key)
@@ -935,7 +941,7 @@ class CowPaths(Py27Dict):
         new._frozen = frozen
         new._mat = set(own)
         new._pending = pending
-        dict.update(new, dict.fromkeys(dict.keys(self), _LAZY))
+        dict.update(new, dict.fromkeys(dict.keys(self), _Lazy.INSTANCE))
         for k, c in own.items():
             dict.__setitem__(new, k, c)
         return new
