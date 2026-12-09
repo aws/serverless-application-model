@@ -1,28 +1,23 @@
-"""CowPaths behaves like the Py27Dict it replaces, through every copy and edit. The shared tests run for
-NativePaths too when py27dict is installed; the ones about CowPaths' Python internals are CowPaths-only."""
+"""CowPaths behaves like the Py27Dict it replaces, through every copy and edit."""
 
 import copy
 import json
-import types
-from pathlib import Path
-from unittest import TestCase, skipIf
+from unittest import TestCase
 
 from parameterized import parameterized
 from samtranslator.open_api.base_editor import BaseEditor
 from samtranslator.utils import py27hash_fix
-from samtranslator.utils.py27hash_fix import CowPaths, NativePaths, Py27Dict, Py27LongInt, Py27UniStr
+from samtranslator.utils.py27hash_fix import CowPaths, Py27Dict, Py27LongInt, Py27UniStr
 
 from tests.utils.test_py27hash_fix import _api_doc, _reordering_dict
 
 # The copy-on-write paths classes the shared tests run for.
 _CLASSES = {"CowPaths": CowPaths}
-if NativePaths is not None:
-    _CLASSES["NativePaths"] = NativePaths
 _NAMES = [(n,) for n in _CLASSES]
 
 
 def _as_py27dict(x):
-    return x._as_py27dict() if isinstance(x, CowPaths) else x.as_base()
+    return x._as_py27dict()
 
 
 def _st(x):
@@ -103,44 +98,10 @@ def _containers(x, out=None):
 
 def _shares(c, d, key):
     """Whether two copies share the frozen item at `key`."""
-    if isinstance(c, CowPaths):
-        return c._frozen[key] is d._frozen[key]
-    eid = c._store.entry_id(key)
-    return eid is not None and eid == d._store.entry_id(key)
+    return c._frozen[key] is d._frozen[key]
 
 
 class TestPathsClasses(TestCase):
-    def test_mode(self):
-        # py27dict is optional. Without a compatible release there is no NativePaths and adopt_paths uses
-        # CowPaths.
-        if py27hash_fix._py27dict_api(py27hash_fix._py27dict) is None:
-            self.assertIsNone(NativePaths)
-            self.assertIs(py27hash_fix.PATHS_CLASS, CowPaths)
-        else:
-            self.assertIs(py27hash_fix.PATHS_CLASS, NativePaths)
-            self.assertTrue(issubclass(NativePaths, Py27Dict))
-
-    def test_only_compatible_py27dict_releases_are_used(self):
-        def module(version, api=True):
-            m = types.ModuleType("py27dict")
-            if version is not None:
-                m.__version__ = version
-            if api:
-                m.CowDict, m.Flavor = object(), object()
-            return m
-
-        for m in (None, module("0.0.1", api=False), module(None), module("dev"), module("0.0.9"), module("0.2.0")):
-            self.assertIsNone(py27hash_fix._py27dict_api(m), m and getattr(m, "__version__", None))
-        for version in ("0.1.0", "0.1.0.dev0", "0.1.7"):
-            m = module(version)
-            self.assertEqual(py27hash_fix._py27dict_api(m), (m.CowDict, m.Flavor), version)
-        self.assertIsNone(py27hash_fix._py27dict_api(module("0.1.0", api=False)))
-
-    def test_fast_extra_requires_the_versions_used(self):
-        requirements = (Path(__file__).parents[2] / "requirements" / "fast.txt").read_text()
-        (low_major, low_minor), (high_major, high_minor) = py27hash_fix._PY27DICT_VERSIONS
-        self.assertIn(f"\npy27dict>={low_major}.{low_minor}.0,<{high_major}.{high_minor}\n", requirements)
-
     @parameterized.expand(_NAMES)
     def test_adopt(self, name):
         cls = _CLASSES[name]
@@ -217,18 +178,6 @@ class TestPathsClasses(TestCase):
         for _ in range(3):
             plain, cow = copy.deepcopy(plain), copy.deepcopy(cow)
             self.assertEqual(_st(plain), _st(cow))
-
-    @skipIf(NativePaths is None, "py27dict is not installed")
-    def test_native_item_that_does_not_copy_to_itself_is_rederived(self):
-        plain, cow = _pair(NativePaths)
-        flavor = NativePaths.flavor
-        flavor.reset_counters()
-        for _ in range(3):
-            plain, cow = copy.deepcopy(plain), copy.deepcopy(cow)
-        # "/a" holds _reordering_dict(): it stays frozen, and each copy re-derives its table natively
-        self.assertEqual(cow["paths"]._mat, set())
-        self.assertEqual(flavor.counters()["rederived"], 2)
-        self.assertEqual(_st(plain), _st(cow))
 
     @parameterized.expand(_NAMES)
     def test_keys_to_check(self, name):

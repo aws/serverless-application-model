@@ -967,61 +967,14 @@ class CowPaths(Py27Dict):
         return new
 
 
-# The same copy-on-write paths from the optional native package py27dict (`aws-sam-translator[fast]`), when
-# a compatible release is installed. Its frozen items, key table and deep copies are native; the path-item
-# check stays in Python (BaseEditor._path_item_passes). Without it, editors use CowPaths, with the same
-# output.
-_PY27DICT_VERSIONS = ((0, 1), (0, 2))  # the releases this module works with, [from, to): requirements/fast.txt
-
-
-def _py27dict_api(module: Any) -> tuple[Any, Any] | None:
-    """
-    py27dict's (CowDict, Flavor), or None when `module` is None (not installed), has no CowDict (the 0.0.1
-    placeholder), or is a release outside _PY27DICT_VERSIONS.
-    """
-    if module is None:
-        return None
-    try:
-        version = tuple(int(part) for part in str(module.__version__).split(".")[:2])
-    except (AttributeError, ValueError):
-        return None
-    cow_dict, flavor = getattr(module, "CowDict", None), getattr(module, "Flavor", None)
-    low, high = _PY27DICT_VERSIONS
-    if cow_dict is None or flavor is None or not low <= version < high:
-        return None
-    return cow_dict, flavor
-
-
-try:
-    import py27dict as _py27dict  # type: ignore[import-not-found, unused-ignore]
-except ImportError:  # pragma: no cover
-    _py27dict = None  # type: ignore[assignment, unused-ignore]
-_PY27DICT_API = _py27dict_api(_py27dict)
-
-NativePaths: Any = None
-if _PY27DICT_API is not None:
-    _CowDict: Any = _PY27DICT_API[0]
-    _Flavor: Any = _PY27DICT_API[1]
-
-    class NativePaths(_CowDict, Py27Dict):  # type: ignore[no-redef, misc, unused-ignore]
-        """
-        CowPaths' design with a native store (py27dict.CowDict): the "paths" of a Swagger/OpenAPI document,
-        as a Py27Dict whose path items are shared copy-on-write between deep copies. Every dict method is
-        CowDict's own; tests/utils/test_cow_paths_invariants.py checks both classes.
-        """
-
-        flavor = _Flavor(Py27Dict, Py27Keys, dummy=Py27Keys.DUMMY, atoms=(Py27UniStr, Py27LongInt))
-
-
 # The class adopt_paths uses, and every copy-on-write paths class the editors recognize.
-PATHS_CLASS: Any = NativePaths if NativePaths is not None else CowPaths
-COW_PATHS_TYPES: tuple[type, ...] = (CowPaths,) if NativePaths is None else (CowPaths, NativePaths)
+PATHS_CLASS: Any = CowPaths
+COW_PATHS_TYPES: tuple[type, ...] = (CowPaths,)
 
 
 def adopt_paths(doc: dict[str, Any]) -> Any:
     """
-    Gives an editor's own fresh copy `doc` copy-on-write paths (`NativePaths` with py27dict, else
-    `CowPaths`), and returns doc["paths"].
+    Gives an editor's own fresh copy `doc` copy-on-write paths (`CowPaths`), and returns doc["paths"].
     """
     paths = doc["paths"]
     if type(paths) is Py27Dict:
