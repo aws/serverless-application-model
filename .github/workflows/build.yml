@@ -12,8 +12,7 @@ on:
 
 jobs:
   build:
-    # Jobs without py27dict keep their old names ("ubuntu-latest / 3.10"); jobs with it add " / py27dict".
-    name: ${{ matrix.os }} / ${{ matrix.python }}${{ matrix.extras == 'dev,fast' && ' / py27dict' || '' }}
+    name: ${{ matrix.os }} / ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -26,21 +25,10 @@ jobs:
           - "3.12"
           - "3.13"
           - "3.14"
-        # Every version runs without py27dict (the pure-Python copy-on-write paths). 3.12 and 3.14 also
-        # run with the optional py27dict package (the fast extra), which has its own CI per version.
-        extras:
-          - "dev"
-        include:
-          - os: ubuntu-latest
-            python: "3.12"
-            extras: "dev,fast"
-          - os: ubuntu-latest
-            python: "3.14"
-            extras: "dev,fast"
     steps:
     - uses: actions/checkout@v7
     - uses: actions/setup-python@v7
       with:
         python-version: ${{ matrix.python }}
-    - run: pip install -e '.[${{ matrix.extras }}]'
+    - run: make init
     - run: make pr
