@@ -82,7 +82,7 @@ setup(
     python_requires=">=3.10, <=4.0, !=4.0",
     install_requires=read_requirements("base.txt"),
     include_package_data=True,
-    extras_require={"dev": read_requirements("dev.txt")},
+    extras_require={"dev": read_requirements("dev.txt"), "fast": read_requirements("fast.txt")},
     keywords="AWS SAM Serverless Application Model",
     classifiers=[
         # https://pypi.org/classifiers/

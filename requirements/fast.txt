@@ -1,0 +1,3 @@
+# Optional native copy-on-write paths for large APIs (samtranslator/utils/py27hash_fix.py, NativePaths).
+# Output is the same with or without it. Keep the range in step with _PY27DICT_VERSIONS there.
+py27dict>=0.1.0,<0.2

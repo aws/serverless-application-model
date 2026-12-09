@@ -99,9 +99,9 @@ class BaseEditor:
     def iter_on_path_to_validate(self) -> Iterator[str]:
         """
         iter_on_path, for the path-item check SwaggerEditor runs on construction. Leaves out the
-        frozen items of copy-on-write paths (CowPaths) that the check passes (run once per frozen item,
-        on the frozen object or on a fresh read of it, and cached), so constructing an editor does not
-        read every item.
+        frozen items of copy-on-write paths (CowPaths, or NativePaths with py27dict) that the check passes
+        (run once per frozen item, on the frozen object or on a fresh read of it, and cached), so
+        constructing an editor does not read every item.
         """
         paths: Any = self.paths
         if type(paths) in COW_PATHS_TYPES:

@@ -1,13 +1,15 @@
-"""The invariants CowPaths rests on, as tests (each class-level test runs for every copy-on-write paths class).
+"""The invariants CowPaths rests on, as tests, and the same checks for py27dict's NativePaths when py27dict is
+installed (each class-level test runs for every copy-on-write paths class available).
 
-1. A frozen item's storage value (`_LAZY`) raises on any use but `is`.
+1. A frozen item's storage value (`_LAZY`, or py27dict's `LAZY`) raises on any use but `is`.
 2. Every dict method that reads a value or writes the storage is overridden by the class, or vetted on
-   Py27Dict, so a new dict method in a later Python fails here until someone looks at it.
+   Py27Dict, so a new dict method in a later Python fails here until someone looks at it. NativePaths
+   inherits none from Py27Dict: py27dict.CowDict owns them all.
 3. No code in samtranslator/ calls dict's methods unbound (`dict.get(paths, k)`) or through `super()` on a
    dict subclass, outside py27hash_fix.py, where each use is listed with its reason.
 4. A translate reads at most 2 frozen items per event: editor code that reads every item per event (O(N)
    Python per event, with correct output) fails here instead of only in a timing run. It runs on the class
-   adopt_paths uses.
+   adopt_paths uses (NativePaths with py27dict, else CowPaths).
 """
 
 import ast
@@ -15,7 +17,7 @@ import copy
 import json
 import pickle
 from pathlib import Path
-from unittest import TestCase
+from unittest import TestCase, skipIf
 from unittest.mock import MagicMock, patch
 
 import samtranslator
@@ -26,6 +28,7 @@ from samtranslator.utils.py27hash_fix import (
     _LAZY,
     PATHS_CLASS,
     CowPaths,
+    NativePaths,
     Py27Dict,
     _Lazy,
     _storage_repr,
@@ -55,6 +58,17 @@ _IMPLS = {
         "<frozen path item>",
     )
 }
+if NativePaths is not None:
+    import py27dict
+
+    _IMPLS["NativePaths"] = _Impl(
+        NativePaths,
+        py27dict.LAZY,
+        py27dict.Lazy,
+        py27dict.storage_repr,
+        "CowDict storage read directly; use the mapping methods",
+        "<frozen item>",
+    )
 _NAMES = [(n,) for n in _IMPLS]
 
 
@@ -149,7 +163,8 @@ class TestLoudSentinel(TestCase):
 # The attributes of `dict` (dir(dict), object's included) by where CowPaths gets them.
 #
 # Resolved on Py27Dict, and safe on a CowPaths: each reads values only through self[k] and writes only
-# through self[k] = v, del self[k] or clear(), which CowPaths overrides.
+# through self[k] = v, del self[k] or clear(), which CowPaths overrides. NativePaths takes none of these
+# from Py27Dict.
 _VIA_PY27DICT = {
     "__iter__": "the key table's keys; reads no value",
     "keys": "the key table's keys; reads no value",
@@ -181,13 +196,13 @@ _SAFE = {
     "__delattr__": "instance attributes; no storage",
     "__dir__": "attribute names",
     "__doc__": "the docstring",
-    "__format__": "object's: str(self), which is Py27Dict.__str__ (CowPaths)",
+    "__format__": "object's: str(self), which is Py27Dict.__str__ (CowPaths) or CowDict.__str__ (NativePaths)",
     "__getstate__": "object's: the instance __dict__, no storage; copy and pickle use the class's "
     "__copy__, __deepcopy__ and __reduce_ex__ first",
     "__init_subclass__": "class creation",
     "__subclasshook__": "isinstance/issubclass hook",
 }
-# The names each class must define itself.
+# The names each class must define itself (NativePaths: through py27dict.CowDict).
 _OVERRIDES = {
     "CowPaths": [
         "__getitem__",
@@ -207,6 +222,35 @@ _OVERRIDES = {
         "__copy__",
         "__deepcopy__",
     ],
+    "NativePaths": [
+        "__init__",
+        "__getitem__",
+        "get",
+        "__setitem__",
+        "__delitem__",
+        "update",
+        "setdefault",
+        "pop",
+        "popitem",
+        "clear",
+        "keys",
+        "__iter__",
+        "values",
+        "items",
+        "copy",
+        "__copy__",
+        "__reduce__",
+        "__reduce_ex__",
+        "__str__",
+        "__repr__",
+        "__or__",
+        "__ror__",
+        "__ior__",
+        "__eq__",
+        "__ne__",
+        "__hash__",
+        "__deepcopy__",
+    ],
 }
 
 
@@ -215,8 +259,8 @@ def _owner(cls, name):
 
 
 def _own(cls):
-    """The classes whose methods count as the class's own."""
-    return {cls}
+    """The classes whose methods count as the class's own: itself, and for NativePaths py27dict.CowDict."""
+    return {c for c in cls.__mro__ if c is cls or c.__module__.startswith("py27dict")}
 
 
 class TestEveryDictMethodIsCovered(TestCase):
@@ -311,7 +355,7 @@ _ALLOWED_IN_PY27HASH_FIX = {
     "CowPaths.__eq__": "after reading every item through self[k]",
     "CowPaths.__deepcopy__": "storage values of `_mat` keys only (real objects), and the new copy's storage",
 }
-_DICT_LIKE = {"dict", "Py27Dict", "CowPaths", "OrderedDict", "defaultdict", "Counter", "UserDict"}
+_DICT_LIKE = {"dict", "Py27Dict", "CowPaths", "NativePaths", "OrderedDict", "defaultdict", "Counter", "UserDict"}
 _DICT_ATTRS = set(dir(dict))
 
 
@@ -474,7 +518,8 @@ def _scaled_template(family, n):
 
 
 class TestFrozenItemReadsPerEvent(TestCase):
-    """At most 2 frozen-item reads (materializations) per event, on the class adopt_paths uses."""
+    """At most 2 frozen-item reads (materializations) per event, on the class adopt_paths uses. With
+    py27dict, its own counters must agree with the patched count."""
 
     N = 50
 
@@ -497,6 +542,8 @@ class TestFrozenItemReadsPerEvent(TestCase):
         loader.load.return_value = {
             "AWSLambdaBasicExecutionRole": "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
         }
+        if cls is NativePaths:
+            cls.flavor.reset_counters()
         with (
             patch.object(cls, "__getitem__", counting_get),
             patch.object(cls, "__deepcopy__", counting_deepcopy),
@@ -505,12 +552,19 @@ class TestFrozenItemReadsPerEvent(TestCase):
         ):
             out = transform(yaml_parse(_scaled_template(family, self.N)), {}, loader)
         self.assertEqual(sum(r["Type"] == "AWS::Lambda::Permission" for r in out["Resources"].values()), self.N)
+        if cls is NativePaths:
+            native = cls.flavor.counters()
+            self.assertEqual(native["reads"], counts["materialize"], native)
+            self.assertEqual(native["copies"], counts["copies"], native)
+            counts["checks"] = native["checks"]
         return counts
 
     def _check(self, family):
         counts = self._count(family)
         self.assertGreaterEqual(counts["copies"], self.N, f"{family}: {PATHS_CLASS.__name__} not in use? {counts}")
         self.assertLessEqual(counts["materialize"], 2 * self.N, f"{family}: {counts}")
+        # the path-item check runs once per frozen item, not once per item per event
+        self.assertLessEqual(counts.get("checks", 0), 2 * self.N, f"{family}: {counts}")
 
     def test_implicit_api(self):
         self._check("implicit_api")
@@ -520,3 +574,14 @@ class TestFrozenItemReadsPerEvent(TestCase):
 
     def test_explicit_api_auth(self):
         self._check("explicit_api_auth")
+
+
+@skipIf(NativePaths is None, "py27dict is not installed")
+class TestNativePathsFlavor(TestCase):
+    def test_flavor_registers_samtranslators_types(self):
+        f = NativePaths.flavor
+        self.assertIs(f.dict_type, Py27Dict)
+        self.assertIs(f.keys_type, py27hash_fix.Py27Keys)
+        self.assertIs(f.dummy, py27hash_fix.Py27Keys.DUMMY)
+        self.assertEqual(f.keys_attr, "keylist")
+        self.assertEqual(set(f.atoms), {py27hash_fix.Py27UniStr, py27hash_fix.Py27LongInt})
