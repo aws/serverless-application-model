@@ -7,7 +7,7 @@
    dict subclass, outside py27hash_fix.py, where each use is listed with its reason.
 4. A translate reads at most 2 frozen items per event: editor code that reads every item per event (O(N)
    Python per event, with correct output) fails here instead of only in a timing run. It runs on the class
-   adopt_paths uses.
+   adopt_paths uses. translate()'s final pass (plain_paths) is counted apart: once per frozen item left.
 """
 
 import ast
@@ -325,6 +325,7 @@ _ALLOWED_IN_PY27HASH_FIX = {
     "CowPaths.__ror__": "on the equivalent Py27Dict",
     "CowPaths.__eq__": "after reading every item through self[k]",
     "CowPaths.__deepcopy__": "storage values of `_mat` keys only (real objects), and the new copy's storage",
+    "plain_paths": "walks only containers that are not a CowPaths (each is replaced before it is walked)",
 }
 _DICT_LIKE = {"dict", "Py27Dict", "CowPaths", "OrderedDict", "defaultdict", "Counter", "UserDict"}
 _DICT_ATTRS = set(dir(dict))
@@ -489,20 +490,29 @@ def _scaled_template(family, n):
 
 
 class TestFrozenItemReadsPerEvent(TestCase):
-    """At most 2 frozen-item reads (materializations) per event, on the class adopt_paths uses."""
+    """At most 2 frozen-item reads (materializations) per event, on the class adopt_paths uses, plus at most one
+    per path item in translate()'s final pass."""
 
     N = 50
 
     def _count(self, family):
         cls = PATHS_CLASS
         lazy = next(i.lazy for i in _IMPLS.values() if i.cls is cls)
-        counts = {"materialize": 0, "copies": 0}
+        counts = {"materialize": 0, "copies": 0, "final": 0}
         get, deepcopy = cls.__getitem__, cls.__deepcopy__
+        in_final_pass = []
 
         def counting_get(self, key):
             if dict.__getitem__(self, key) is lazy:
-                counts["materialize"] += 1
+                counts["final" if in_final_pass else "materialize"] += 1
             return get(self, key)
+
+        def counting_plain_paths(*roots):
+            in_final_pass.append(True)
+            try:
+                py27hash_fix.plain_paths(*roots)
+            finally:
+                in_final_pass.pop()
 
         def counting_deepcopy(self, memo):
             counts["copies"] += 1
@@ -515,6 +525,7 @@ class TestFrozenItemReadsPerEvent(TestCase):
         with (
             patch.object(cls, "__getitem__", counting_get),
             patch.object(cls, "__deepcopy__", counting_deepcopy),
+            patch("samtranslator.translator.translator.plain_paths", counting_plain_paths),
             patch("samtranslator.translator.arn_generator._get_region_from_session", return_value="us-east-1"),
             patch("boto3.session.Session.region_name", "us-east-1"),
         ):
@@ -526,6 +537,8 @@ class TestFrozenItemReadsPerEvent(TestCase):
         counts = self._count(family)
         self.assertGreaterEqual(counts["copies"], self.N, f"{family}: {PATHS_CLASS.__name__} not in use? {counts}")
         self.assertLessEqual(counts["materialize"], 2 * self.N, f"{family}: {counts}")
+        # translate()'s final plain_paths pass reads each frozen item still left once: one API, N paths.
+        self.assertLessEqual(counts["final"], self.N, f"{family}: {counts}")
 
     def test_implicit_api(self):
         self._check("implicit_api")

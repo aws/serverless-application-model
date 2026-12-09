@@ -984,6 +984,43 @@ def adopt_paths(doc: dict[str, Any]) -> Any:
     return paths
 
 
+def plain_paths(*roots: Any) -> None:
+    """
+    Replaces every copy-on-write paths object (COW_PATHS_TYPES) reachable from `roots` through dicts and lists
+    with a plain Py27Dict with the same key table and items, every one read. An object reached twice is
+    replaced by the same Py27Dict, so what was shared stays shared. One pass over the containers.
+
+    Translator.translate() runs it on its output and on the input template it edits in place, so that what a
+    caller holds afterwards has the types it had before copy-on-write paths: code that matches exactly
+    Py27Dict (a YAML representer registered for it) or reads dict storage (dict.items(x), C serializers)
+    works on it.
+    """
+    plain: dict[int, tuple[Any, Py27Dict]] = {}  # id -> (the paths object, kept alive so its id is not reused)
+    seen: set[int] = set()
+    # Never a COW_PATHS_TYPES object on the stack: their storage is not read here. A root that is one stays.
+    stack: list[Any] = [r for r in roots if isinstance(r, (dict, list)) and type(r) not in COW_PATHS_TYPES]
+    while stack:
+        x = stack.pop()
+        if id(x) in seen:
+            continue
+        seen.add(id(x))
+        is_dict = isinstance(x, dict)
+        items = list(dict.items(x)) if is_dict else list(enumerate(x))
+        for k, value in items:
+            v = value
+            if type(v) in COW_PATHS_TYPES:
+                done = plain.get(id(v))
+                if done is None:
+                    done = plain[id(v)] = (v, v._as_py27dict())
+                v = done[1]
+                if is_dict:
+                    dict.__setitem__(x, k, v)  # an existing key, so a Py27Dict's key table stays right
+                else:
+                    x[k] = v
+            if isinstance(v, (dict, list)):
+                stack.append(v)
+
+
 def _convert_to_py27_type(original):  # type: ignore[no-untyped-def]
     if isinstance(original, ("".__class__, bytes)):
         # these are strings, return the Py27UniStr instance of the string

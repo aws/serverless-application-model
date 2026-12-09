@@ -7,7 +7,7 @@ from unittest import TestCase
 from parameterized import parameterized
 from samtranslator.open_api.base_editor import BaseEditor
 from samtranslator.utils import py27hash_fix
-from samtranslator.utils.py27hash_fix import CowPaths, Py27Dict, Py27LongInt, Py27UniStr
+from samtranslator.utils.py27hash_fix import CowPaths, Py27Dict, Py27LongInt, Py27UniStr, plain_paths
 
 from tests.utils.test_py27hash_fix import _api_doc, _reordering_dict
 
@@ -275,3 +275,28 @@ class TestPathsClasses(TestCase):
         self.assertEqual(len(cow["paths"]), 2)
         self.assertIn("/a", cow["paths"])
         self.assertEqual(cow["paths"].get("/zz", 7), 7)
+
+
+class TestPlainPaths(TestCase):
+    @parameterized.expand(_NAMES)
+    def test_replaces_every_copy_on_write_paths_object(self, name):
+        plain, cow = _pair(_CLASSES[name])
+        plain, cow = copy.deepcopy(plain), copy.deepcopy(cow)  # frozen items in cow
+        paths = cow["paths"]
+        keylist = paths.keylist
+        root = {"a": cow, "b": [paths, {"c": paths}], "d": Py27Dict({"e": cow})}
+        plain_paths(root, [paths])
+        new = root["a"]["paths"]
+        self.assertIs(type(new), Py27Dict)
+        self.assertIs(new.keylist, keylist)
+        self.assertIs(root["b"][0], new)  # shared stays shared
+        self.assertIs(root["b"][1]["c"], new)
+        self.assertEqual(_st(new), _st(plain["paths"]))
+        self.assertEqual(_containers(root).keys() & {id(paths)}, set())
+
+    @parameterized.expand(_NAMES)
+    def test_a_root_that_is_copy_on_write_paths_is_left_alone(self, name):
+        _, cow = _pair(_CLASSES[name])
+        paths = copy.deepcopy(cow)["paths"]
+        plain_paths(paths)
+        self.assertIs(type(paths), _CLASSES[name])
