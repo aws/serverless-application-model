@@ -30,5 +30,7 @@ jobs:
     - uses: actions/setup-python@v7
       with:
         python-version: ${{ matrix.python }}
-    - run: make init
+    # The fast extra installs py27dict, so the tests run the native copy-on-write paths.
+    # The pure-Python CowPaths keeps its own tests in tests/utils/.
+    - run: pip install -e '.[dev,fast]'
     - run: make pr
