@@ -360,6 +360,15 @@ Resources:
       Handler: index.handler
       Timeout: 900
       MemorySize: 256
+      # Runs every 5 minutes but can take longer; one copy at a time keeps its deletes spaced out
+      ReservedConcurrentExecutions: 1
+      # Notes on the inline code (kept out of ZipFile so the code stays small):
+      # - DELETE_FAILED test stacks are retried right away instead of after the 6h cutoff:
+      #   teardown already tried to delete them (usually throttled with a 429 on DeleteRestApi).
+      # - REST APIs are matched by CloudFormation tag as well as name (APIs defined with a body
+      #   are named "Imported on ...") and deleted once their stack is gone.
+      # - Deletes are 35s apart: DeleteRestApi allows about 1 call every 30s per account, and
+      #   test teardown is using the same limit.
       Role: !GetAtt TestStackSweeperExecutionRole.Arn
       Code:
         ZipFile: |
@@ -374,10 +383,13 @@ Resources:
             'UPDATE_ROLLBACK_FAILED']
 
           def _has_time(ctx):
-            return ctx.get_remaining_time_in_millis() > 30000
+            return ctx.get_remaining_time_in_millis() > 60000
 
           def _is_test(name):
             return TEST_PATTERN in name and 'companion' not in name
+
+          def _new(t, cutoff):
+            return t and t.replace(tzinfo=timezone.utc) >= cutoff
 
           def handler(event, ctx):
             cfn = boto3.client('cloudformation')
@@ -385,18 +397,24 @@ Resources:
             logs = boto3.client('logs')
             apig = boto3.client('apigateway')
             cutoff = datetime.now(timezone.utc) - timedelta(hours=6)
-            _sweep_apis(apig, cutoff, ctx)
+            _sweep_apis(apig, cfn, cutoff, ctx)
             _sweep_stacks(cfn, iam, cutoff, ctx)
             _sweep_logs(logs, cutoff, ctx)
 
-          def _sweep_apis(apig, cutoff, ctx):
+          def _api_orphaned(cfn, api, cutoff):
+            t = api.get('tags') or {}
+            sid = t.get('aws:cloudformation:stack-id')
+            if not sid: return _is_test(api.get('name', '')) and not _new(api.get('createdDate'), cutoff)
+            if not _is_test(t.get('aws:cloudformation:stack-name', '')): return False
+            try: return cfn.describe_stacks(StackName=sid)['Stacks'][0]['StackStatus'] == 'DELETE_COMPLETE'
+            except Exception as e: return 'does not exist' in str(e)
+
+          def _sweep_apis(apig, cfn, cutoff, ctx):
             try:
               for page in apig.get_paginator('get_rest_apis').paginate():
                 for api in page['items']:
                   if ctx.get_remaining_time_in_millis() < 420000: return
-                  if not _is_test(api.get('name', '')): continue
-                  c = api.get('createdDate')
-                  if c and c.replace(tzinfo=timezone.utc) >= cutoff: continue
+                  if not _api_orphaned(cfn, api, cutoff): continue
                   try:
                     print(f"Deleting API: {api['name']}")
                     apig.delete_rest_api(restApiId=api['id'])
@@ -407,30 +425,21 @@ Resources:
           def _sweep_stacks(cfn, iam, cutoff, ctx):
             for page in cfn.get_paginator('list_stacks').paginate(StackStatusFilter=ELIGIBLE_STATUSES):
               for s in page['StackSummaries']:
-                if not _has_time(ctx):
-                  return
-                name = s['StackName']
-                if not _is_test(name):
-                  continue
-                if s['CreationTime'].replace(tzinfo=timezone.utc) >= cutoff:
-                  continue
-                if s['StackStatus'] == 'DELETE_FAILED':
-                  _fix_and_retry(cfn, iam, name)
+                if not _has_time(ctx): return
+                name, failed = s['StackName'], s['StackStatus'] == 'DELETE_FAILED'
+                if not _is_test(name) or (not failed and _new(s['CreationTime'], cutoff)): continue
+                if failed: _fix_and_retry(cfn, iam, name)
                 try:
                   print(f"Deleting: {name}")
                   cfn.delete_stack(StackName=name)
-                  time.sleep(1)
+                  time.sleep(35)
                 except Exception: pass
 
           def _fix_and_retry(cfn, iam, name):
             try:
               for ev in cfn.describe_stack_events(StackName=name)['StackEvents']:
-                if ev.get('ResourceStatus') != 'DELETE_FAILED':
-                  continue
-                rt = ev.get('ResourceType', '')
-                rid = ev.get('PhysicalResourceId', '')
-                if not rid or not _is_test(rid):
-                  continue
+                rt, rid = ev.get('ResourceType', ''), ev.get('PhysicalResourceId', '')
+                if ev.get('ResourceStatus') != 'DELETE_FAILED' or not _is_test(rid): continue
                 if rt == 'AWS::IAM::Role':
                   _force_delete_role(iam, rid)
                 elif rt == 'AWS::IAM::Policy':
@@ -468,13 +477,9 @@ Resources:
             cutoff_ms = int(cutoff.timestamp() * 1000)
             for page in logs.get_paginator('describe_log_groups').paginate():
               for lg in page['logGroups']:
-                if not _has_time(ctx):
-                  return
+                if not _has_time(ctx): return
                 name = lg['logGroupName']
-                if not _is_test(name):
-                  continue
-                if lg.get('creationTime', 0) >= cutoff_ms:
-                  continue
+                if not _is_test(name) or lg.get('creationTime', 0) >= cutoff_ms: continue
                 try:
                   print(f"Deleting: {name}")
                   logs.delete_log_group(logGroupName=name)
@@ -484,11 +489,20 @@ Resources:
   TestStackSweeperSchedule:
     Type: AWS::Events::Rule
     Properties:
-      ScheduleExpression: rate(30 minutes)
+      ScheduleExpression: rate(5 minutes)
       State: ENABLED
       Targets:
       - Arn: !GetAtt TestStackSweeperFunction.Arn
         Id: TestStackSweeperTarget
+
+  TestStackSweeperEventInvokeConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref TestStackSweeperFunction
+      Qualifier: $LATEST
+      # If the previous run is still going, drop this one instead of queueing it
+      MaximumEventAgeInSeconds: 60
+      MaximumRetryAttempts: 0
 
   TestStackSweeperInvokePermission:
     Type: AWS::Lambda::Permission
