@@ -130,13 +130,22 @@ class BaseTest(TestCase):
     )
     def tearDown(self):
         client = self.client_provider.cfn_client
+        # Try to delete every stack even if one fails, then raise so @retry tries again
+        delete_error = None
         for stack_name in [*self.earlier_stack_names, self.stack_name]:
-            if stack_name:
+            if not stack_name:
+                continue
+            try:
                 client.delete_stack(StackName=stack_name)
+            except Exception as ex:
+                LOG.warning("Failed to delete stack %s: %s", stack_name, ex)
+                delete_error = delete_error or ex
         if self.output_file_path and os.path.exists(self.output_file_path):
             os.remove(self.output_file_path)
         if self.sub_input_file_path and os.path.exists(self.sub_input_file_path):
             os.remove(self.sub_input_file_path)
+        if delete_error:
+            raise delete_error
 
     def create_stack(self, file_path, parameters=None, s3_uploader=None):
         """
