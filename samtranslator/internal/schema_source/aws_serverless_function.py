@@ -787,6 +787,7 @@ class Globals(BaseModel):
     KmsKeyArn: KmsKeyArn | None = prop("KmsKeyArn")
     Layers: Layers | None = prop("Layers")
     AutoPublishAlias: AutoPublishAlias | None = prop("AutoPublishAlias")
+    AutoPublishAliasAllProperties: AutoPublishAliasAllProperties | None = prop("AutoPublishAliasAllProperties")
     DeploymentPreference: DeploymentPreference | None = prop("DeploymentPreference")
     RolePath: RolePath | None = passthrough_prop(
         PROPERTIES_STEM,
@@ -802,6 +803,16 @@ class Globals(BaseModel):
     ProvisionedConcurrencyConfig: ProvisionedConcurrencyConfig | None = prop("ProvisionedConcurrencyConfig")
     AssumeRolePolicyDocument: AssumeRolePolicyDocument | None = prop("AssumeRolePolicyDocument")
     EventInvokeConfig: EventInvokeConfig | None = prop("EventInvokeConfig")
+    FileSystemConfigs: PassThroughProp | None = passthrough_prop(
+        PROPERTIES_STEM,
+        "FileSystemConfigs",
+        ["AWS::Lambda::Function", "Properties", "FileSystemConfigs"],
+    )
+    CodeSigningConfigArn: SamIntrinsicable[str] | None = passthrough_prop(
+        PROPERTIES_STEM,
+        "CodeSigningConfigArn",
+        ["AWS::Lambda::Function", "Properties", "CodeSigningConfigArn"],
+    )
     Architectures: Architectures | None = passthrough_prop(
         PROPERTIES_STEM,
         "Architectures",
@@ -812,6 +823,7 @@ class Globals(BaseModel):
         "EphemeralStorage",
         ["AWS::Lambda::Function", "Properties", "EphemeralStorage"],
     )
+    FunctionUrlConfig: FunctionUrlConfig | None = prop("FunctionUrlConfig")
     SnapStart: SnapStart | None = prop("SnapStart")
     RuntimeManagementConfig: RuntimeManagementConfig | None = prop("RuntimeManagementConfig")
     RuntimeConfig: RuntimeConfig | None = prop("RuntimeConfig")
