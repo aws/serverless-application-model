@@ -1,3 +1,5 @@
+# Smithy definitions are not supported.
+# This only shows how one would look.
 Resources:
   SmithyApi:
     Type: AWS::Serverless::Api
