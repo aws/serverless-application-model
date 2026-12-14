@@ -867,9 +867,7 @@ class Api(PushEventSource):
         partition = ArnGenerator.get_partition_name()
         uri = _build_apigw_integration_uri(function, partition, self.ResponseTransferMode)  # type: ignore[no-untyped-call]
 
-        # Every editor method called below edits only paths[self.Path] and keys outside "paths".
-        editor = SwaggerEditor(swagger_body, edits_only_path=None if merge_definitions else self.Path)
-        del swagger_body
+        editor = SwaggerEditor(swagger_body)
 
         if editor.has_integration(self.Path, self.Method):
             # Cannot add the Lambda Integration, if it is already present
@@ -895,7 +893,6 @@ class Api(PushEventSource):
             condition=condition,
             invoke_mode=self.ResponseTransferMode,
         )
-        del uri  # only the document refers to it now, so take_swagger() can skip its copy
 
         # self.Stage is not None as it is set in _get_permissions()
         # before calling this method.
@@ -1029,8 +1026,7 @@ class Api(PushEventSource):
         if merge_definitions:
             api["DefinitionBody"] = self._get_merged_definitions(api_id, api["DefinitionBody"], editor)
         else:
-            api["DefinitionBody"] = None  # shares path items with the editor's document (see above)
-            api["DefinitionBody"] = editor.take_swagger()
+            api["DefinitionBody"] = editor.swagger
 
     def _get_merged_definitions(
         self,
@@ -1409,13 +1405,7 @@ class HttpApi(PushEventSource):
         editor = None
         if resources_to_link["explicit_api"].get("DefinitionBody"):
             try:
-                # Shares path items with the live DefinitionBody, so it must never write: it only reads
-                # paths[$default].
-                editor = OpenApiEditor(
-                    resources_to_link["explicit_api"].get("DefinitionBody"),
-                    edits_only_path=OpenApiEditor._DEFAULT_PATH,
-                    read_only=True,
-                )
+                editor = OpenApiEditor(resources_to_link["explicit_api"].get("DefinitionBody"))
             except InvalidDocumentException as e:
                 api_logical_id = self.ApiId.get("Ref") if isinstance(self.ApiId, dict) else self.ApiId
                 # TODO: api_logical_id is never None, try to make it consistent with what mypy thinks
@@ -1470,9 +1460,7 @@ class HttpApi(PushEventSource):
 
         uri = _build_apigw_integration_uri(function, "${AWS::Partition}")  # type: ignore[no-untyped-call]
 
-        # Every editor method called below edits only paths[self._path] and keys outside "paths".
-        editor = OpenApiEditor(open_api_body, edits_only_path=self._path)
-        del open_api_body
+        editor = OpenApiEditor(open_api_body)
 
         if manage_swagger and editor.has_integration(self._path, self._method):
             # Cannot add the Lambda Integration, if it is already present
@@ -1486,7 +1474,6 @@ class HttpApi(PushEventSource):
             condition = function.resource_attributes[CONDITION]
 
         editor.add_lambda_integration(self._path, self._method, uri, self.Auth, api.get("Auth"), condition=condition)  # type: ignore[no-untyped-call]
-        del uri  # only the document refers to it now, so take_openapi() can skip its copy
         if self.Auth:
             self._add_auth_to_openapi_integration(api, api_id, editor, self.Auth)
         if self.TimeoutInMillis:
@@ -1503,8 +1490,7 @@ class HttpApi(PushEventSource):
             editor.add_payload_format_version_to_method(  # type: ignore[no-untyped-call]
                 api=api, path=self._path, method_name=self._method, payload_format_version=self.PayloadFormatVersion
             )
-        api["DefinitionBody"] = None  # shares path items with the editor's document (see above)
-        api["DefinitionBody"] = editor.take_openapi()
+        api["DefinitionBody"] = editor.openapi
 
     def _add_auth_to_openapi_integration(
         self, api: dict[str, Any], api_id: str, editor: OpenApiEditor, auth: dict[str, Any]

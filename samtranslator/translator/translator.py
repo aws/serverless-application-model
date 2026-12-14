@@ -38,6 +38,7 @@ from samtranslator.sdk.parameter import SamParameterValues
 from samtranslator.translator.arn_generator import ArnGenerator
 from samtranslator.translator.verify_logical_id import GeneratedLogicalIdTracker, verify_unique_logical_id
 from samtranslator.utils.actions import ResolveDependsOn
+from samtranslator.utils.py27hash_fix import plain_paths
 from samtranslator.utils.traverse import traverse
 from samtranslator.validator.value_validator import sam_expect
 
@@ -270,7 +271,11 @@ class Translator:
             resolveDependsOn = ResolveDependsOn(resolution_data=changed_logical_ids)  # Initializes ResolveDependsOn
             template = traverse(template, [resolveDependsOn])
             template = intrinsics_resolver.resolve_sam_resource_id_refs(template, changed_logical_ids)
-            return intrinsics_resolver.resolve_sam_resource_refs(template, supported_resource_refs)
+            template = intrinsics_resolver.resolve_sam_resource_refs(template, supported_resource_refs)
+            # The API editors give DefinitionBody/Body "paths" a copy-on-write Py27Dict subclass. Hand back
+            # plain Py27Dicts, in the output and in sam_template, which this method edits in place.
+            plain_paths(template, sam_template)
+            return template
         raise InvalidDocumentException(self.document_errors)
 
     # private methods

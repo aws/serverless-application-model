@@ -1,15 +1,14 @@
 """Base class for OpenApiEditor and SwaggerEditor."""
 
-import copy
 import re
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any, Union
+from typing import Any, Union
 
 from samtranslator.model.apigateway import ApiGatewayAuthorizer
 from samtranslator.model.apigatewayv2 import ApiGatewayV2Authorizer
 from samtranslator.model.exceptions import InvalidDocumentException, InvalidTemplateException
 from samtranslator.model.intrinsics import is_intrinsic_no_value, make_conditional
-from samtranslator.utils.py27hash_fix import Py27Dict
+from samtranslator.utils.py27hash_fix import COW_PATHS_TYPES, Py27Dict
 
 
 class BaseEditor:
@@ -25,41 +24,6 @@ class BaseEditor:
     # attributes:
     _doc: dict[str, Any]
     paths: dict[str, Any]
-    # The editor's path items other than paths[_shares_paths_but] are its input document's own objects
-    # (None: it shares none). See _before_path_write.
-    _shares_paths_but: str | None
-    _read_only: bool
-    _taken_by: str  # set by take_swagger() and take_openapi()
-
-    def _before_path_write(self, path: Any) -> None:
-        """
-        Any method that writes under a path item must call this first, with that item's path. (The
-        test that checks this finds the writers by their source text, so it cannot flag a helper
-        that reaches path items another way.)
-
-        A read-only editor refuses. An editor that shares the other path items with its input document
-        (`edits_only_path`, see `deepcopy_except_path`) copies them all before a write to one of them,
-        in one deepcopy, so that items that share a container go on sharing its copy, as they would in a
-        deepcopy of the whole document.
-        """
-        if self._read_only:
-            raise RuntimeError(f"{type(self).__name__} is read-only: it shares path items with its input document")
-        own_path = self._shares_paths_but
-        if own_path is None or path == own_path:
-            return
-        shared = [key for key in self.paths if key != own_path]
-        for key, item in zip(shared, copy.deepcopy([self.paths[key] for key in shared]), strict=True):
-            self.paths[key] = item
-        self._shares_paths_but = None
-
-    if not TYPE_CHECKING:  # hidden from mypy, which would otherwise accept any attribute name
-
-        def __getattr__(self, name: str) -> Any:
-            # Called only for an attribute that is missing. take_swagger() and take_openapi() remove them all.
-            taken = self.__dict__.get("_taken_by")
-            if taken:
-                raise RuntimeError(f"{type(self).__name__} used after {taken}")
-            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}", name=name, obj=self)
 
     @staticmethod
     def get_conditional_contents(item: Any) -> list[Any]:
@@ -115,7 +79,6 @@ class BaseEditor:
         :param path: path name
         :param condition: condition name
         """
-        self._before_path_write(path)
         self.paths[path] = make_conditional(condition, self.paths[path])
 
     def iter_on_path(self) -> Iterator[str]:
@@ -126,8 +89,35 @@ class BaseEditor:
         :yields string: Path name
         """
 
+        if type(self.paths) in COW_PATHS_TYPES:
+            # the keys (a snapshot list, as Py27Dict.items() is), without reading every item
+            yield from self.paths
+            return
         for path, _ in self.paths.items():
             yield path
+
+    def iter_on_path_to_validate(self) -> Iterator[str]:
+        """
+        iter_on_path, for the path-item check SwaggerEditor runs on construction. Leaves out the
+        frozen items of copy-on-write paths (CowPaths) that the check passes (run once per frozen item,
+        on the frozen object or on a fresh read of it, and cached), so constructing an editor does not
+        read every item.
+        """
+        paths: Any = self.paths
+        if type(paths) in COW_PATHS_TYPES:
+            yield from paths.keys_to_check(BaseEditor._path_item_passes)
+            return
+        yield from self.iter_on_path()
+
+    @staticmethod
+    def _path_item_passes(item: Any) -> bool:
+        """Whether the constructor's path-item check passes on `item`, which it only reads."""
+        try:
+            for path_item in BaseEditor.get_conditional_contents(item):
+                BaseEditor.validate_path_item_is_dict(path_item, "")
+        except Exception:  # the constructor runs the check again on the item it reads, and raises
+            return False
+        return True
 
     @staticmethod
     def _normalize_method_name(method: Any) -> Any:
@@ -199,7 +189,6 @@ class BaseEditor:
         :param string method: HTTP method
         :raises InvalidDocumentException: If the value of `path` in Swagger is not a dictionary
         """
-        self._before_path_write(path)
         method = self._normalize_method_name(method)
 
         path_dict = self.paths.setdefault(path, Py27Dict())
@@ -223,7 +212,6 @@ class BaseEditor:
         :param timeout: int of timeout duration in milliseconds
 
         """
-        self._before_path_write(path)
         for method_definition in self.iter_on_method_definitions_for_path_at_method(path, method_name):
             method_definition[self._X_APIGW_INTEGRATION]["timeoutInMillis"] = timeout
 

@@ -10,7 +10,7 @@ from samtranslator.model.intrinsics import fnSub, make_conditional, ref
 from samtranslator.model.types import PassThrough
 from samtranslator.open_api.base_editor import BaseEditor
 from samtranslator.translator.arn_generator import ArnGenerator
-from samtranslator.utils.py27hash_fix import Py27Dict, Py27UniStr, deepcopy_except_path, deepcopy_in_place
+from samtranslator.utils.py27hash_fix import Py27Dict, Py27UniStr, adopt_paths
 from samtranslator.utils.utils import InvalidValueType, dict_deep_set
 
 T = TypeVar("T")
@@ -53,15 +53,10 @@ class SwaggerEditor(BaseEditor):
     # Attributes:
     _doc: dict[str, Any]
 
-    def __init__(self, doc: dict[str, Any] | None, edits_only_path: str | None = None, read_only: bool = False) -> None:
+    def __init__(self, doc: dict[str, Any] | None) -> None:
         """
         Initialize the class with a swagger dictionary. This class creates a copy of the Swagger and performs all
         modifications on this copy.
-
-        With `edits_only_path`, the copy may share the path items other than paths[edits_only_path] with
-        `doc` (`deepcopy_except_path`), for a caller that changes the copy only there and outside "paths".
-        A write under another path first gives the editor its own copy of them (`_before_path_write`).
-        With `read_only`, every method that writes under a path raises.
 
         :param dict doc: Swagger document as a dictionary
         :raises InvalidDocumentException: If the input Swagger document does not meet the basic Swagger requirements.
@@ -76,11 +71,8 @@ class SwaggerEditor(BaseEditor):
                 ]
             )
 
-        shared_copy = deepcopy_except_path(doc, edits_only_path)
-        self._doc = shared_copy or _deepcopy(doc)
-        self._shares_paths_but = edits_only_path if shared_copy else None
-        self._read_only = read_only
-        self.paths = self._doc["paths"]
+        self._doc = _deepcopy(doc)
+        self.paths = adopt_paths(self._doc)  # copy-on-write path items
         self.security_definitions = self._doc.get(self._SECURITY_DEFINITIONS) or Py27Dict()
         self.gateway_responses = self._doc.get(self._X_APIGW_GATEWAY_RESPONSES) or Py27Dict()
         self.resource_policy = self._doc.get(self._X_APIGW_POLICY) or Py27Dict()
@@ -91,7 +83,7 @@ class SwaggerEditor(BaseEditor):
         # each path item object must be a dict (even it is empty).
         # We can do an early path validation on path item objects,
         # so we don't need to validate wherever we use them.
-        for path in self.iter_on_path():
+        for path in self.iter_on_path_to_validate():
             for path_item in self.get_conditional_contents(self.paths.get(path)):
                 SwaggerEditor.validate_path_item_is_dict(path_item, path)
 
@@ -140,7 +132,6 @@ class SwaggerEditor(BaseEditor):
         Adds aws_proxy APIGW integration to the given path+method.
         """
 
-        self._before_path_write(path)
         method = self._normalize_method_name(method)
         if self.has_integration(path, method):
             raise InvalidDocumentException(
@@ -207,7 +198,6 @@ class SwaggerEditor(BaseEditor):
         :param bool condition: Condition for the integration
         """
 
-        self._before_path_write(path)
         method = self._normalize_method_name(method)
         if self.has_integration(path, method):
             raise InvalidDocumentException(
@@ -311,7 +301,6 @@ class SwaggerEditor(BaseEditor):
         :raises InvalidTemplateException: When values for one of the allowed_* variables is empty
         """
 
-        self._before_path_write(path)
         for path_item in self.get_conditional_contents(self.paths.get(path)):
             BaseEditor.validate_path_item_is_dict(path_item, path)
             # Skip if Options is already present
@@ -561,7 +550,6 @@ class SwaggerEditor(BaseEditor):
             authorizer to OPTIONS preflight requests.
         """
 
-        self._before_path_write(path)
         for method_name, method_definition in self.iter_on_all_methods_for_path(path):  # type: ignore[no-untyped-call]
             if not (add_default_auth_to_preflight or method_name != "options"):
                 continue
@@ -642,7 +630,6 @@ class SwaggerEditor(BaseEditor):
          to OPTIONS preflight requests.
         """
 
-        self._before_path_write(path)
         for method_name, method_definition in self.iter_on_all_methods_for_path(path):  # type: ignore[no-untyped-call]
             apikey_security_names = {"api_key", "api_key_false"}
             existing_non_apikey_security = []
@@ -732,7 +719,6 @@ class SwaggerEditor(BaseEditor):
         :param string authorizer_name: Name of the authorizer to use. Must be a key in the
             authorizers param.
         """
-        self._before_path_write(path)
         if authorizers is None:
             authorizers = Py27Dict()
 
@@ -778,7 +764,6 @@ class SwaggerEditor(BaseEditor):
         :param string method_name: Method name
         :param bool apikey_required: Whether the apikey security is required
         """
-        self._before_path_write(path)
         for method_definition in self.iter_on_method_definitions_for_path_at_method(path, method_name):
             if apikey_required:
                 # We want to enable apikey required security
@@ -815,7 +800,6 @@ class SwaggerEditor(BaseEditor):
         :param bool validate_parameters: Validate request
         """
 
-        self._before_path_write(path)
         validator_name = SwaggerEditor.get_validator_name(validate_body, validate_parameters)  # type: ignore[no-untyped-call]
 
         # Creating validator as py27 dict
@@ -845,7 +829,6 @@ class SwaggerEditor(BaseEditor):
         :param string method_name: Method name
         :param dict request_model: Model name
         """
-        self._before_path_write(path)
         model_name = request_model and request_model.get("Model").lower()
         model_required = request_model and request_model.get("Required")
 
@@ -1188,7 +1171,6 @@ class SwaggerEditor(BaseEditor):
         :param list request_parameters: Dictionary of Parameters
         """
 
-        self._before_path_write(path)
         for method_definition in self.iter_on_method_definitions_for_path_at_method(path, method_name):
             existing_parameters = method_definition.get("parameters", [])
 
@@ -1227,22 +1209,6 @@ class SwaggerEditor(BaseEditor):
         :return dict: Dictionary containing the Swagger document
         """
 
-        self._sync_doc()
-        return _deepcopy(self._doc)
-
-    def take_swagger(self) -> dict[str, Any]:
-        """
-        `.swagger` for a caller that drops the editor right after: the editor hands its document over
-        and cannot be used again. The copy is skipped when `deepcopy_in_place` proves that it makes no
-        difference.
-        """
-        self._sync_doc()
-        doc = self._doc
-        self.__dict__.clear()  # the editor's attributes point into doc
-        self._taken_by = "take_swagger()"  # any later use raises (BaseEditor.__getattr__)
-        return doc if deepcopy_in_place(doc) else _deepcopy(doc)
-
-    def _sync_doc(self) -> None:
         # Make sure any changes to the paths are reflected back in output
         # iterate keys to make sure if "paths" is of Py27UniStr type, it won't be overriden as str
         for key in self._doc:
@@ -1255,6 +1221,8 @@ class SwaggerEditor(BaseEditor):
             self._doc[self._X_APIGW_GATEWAY_RESPONSES] = self.gateway_responses
         if self.definitions:
             self._doc["definitions"] = self.definitions
+
+        return _deepcopy(self._doc)
 
     @staticmethod
     def is_valid(data: Any) -> bool:

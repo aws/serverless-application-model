@@ -87,7 +87,7 @@ class ImplicitRestApiPlugin(ImplicitApiPlugin[type[SwaggerEditor]]):
         """
         Helper function to return the OAS definition from the editor
         """
-        return editor.take_swagger()
+        return editor.swagger
 
 
 class ImplicitApiResource(SamResource):
