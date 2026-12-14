@@ -68,6 +68,7 @@ class WebSocketApiRoute(BaseModel):
 ApiKeySelectionExpression = PassThroughProp | None
 AccessLogSettings = PassThroughProp | None
 DefaultRouteSettings = PassThroughProp | None
+FailOnWarnings = PassThroughProp | None
 IpAddressType = PassThroughProp | None
 RouteSettings = PassThroughProp | None
 RouteSelectionExpression = PassThroughProp | None
@@ -84,6 +85,7 @@ class Properties(BaseModel):
     DisableExecuteApiEndpoint: PassThroughProp | None = properties("DisableExecuteApiEndpoint")
     Domain: Domain | None = properties("Domain")
     DisableSchemaValidation: bool | None = properties("DisableSchemaValidation")
+    FailOnWarnings: FailOnWarnings | None = properties("FailOnWarnings")
     IpAddressType: PassThroughProp | None = properties("IpAddressType")
     Name: PassThroughProp | None = properties("Name")
     PropagateTags: bool | None = properties("PropagateTags")
@@ -102,6 +104,7 @@ class Globals(BaseModel):
     DisableExecuteApiEndpoint: bool | None = properties("DisableExecuteApiEndpoint")
     DisableSchemaValidation: bool | None = properties("DisableSchemaValidation")
     Domain: Domain | None = properties("Domain")
+    FailOnWarnings: FailOnWarnings | None = properties("FailOnWarnings")
     IpAddressType: str | None = properties("IpAddressType")
     PropagateTags: bool | None = properties("PropagateTags")
     RouteSettings: RouteSettings | None = properties("RouteSettings")
