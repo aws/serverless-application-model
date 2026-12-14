@@ -1,0 +1,39 @@
+{
+  "Resources": {
+    "SmithyApi": {
+      "Properties": {
+        "Body": {
+          "shapes": {
+            "example#Service": {
+              "type": "service",
+              "version": "1.0"
+            }
+          },
+          "smithy": "2.0"
+        }
+      },
+      "Type": "AWS::ApiGateway::RestApi"
+    },
+    "SmithyApiDeploymentc024157ce8": {
+      "Properties": {
+        "Description": "RestApi deployment id: c024157ce806a01d730535ccbd3214e922167713",
+        "RestApiId": {
+          "Ref": "SmithyApi"
+        }
+      },
+      "Type": "AWS::ApiGateway::Deployment"
+    },
+    "SmithyApiProdStage": {
+      "Properties": {
+        "DeploymentId": {
+          "Ref": "SmithyApiDeploymentc024157ce8"
+        },
+        "RestApiId": {
+          "Ref": "SmithyApi"
+        },
+        "StageName": "Prod"
+      },
+      "Type": "AWS::ApiGateway::Stage"
+    }
+  }
+}
