@@ -108,7 +108,14 @@ class OpenApiEditor(BaseEditor):
             if not isinstance(uri, dict):
                 return False
             for uri_content in self.get_conditional_contents(uri):
+                # A conditional integration URI can have literal-string branches (e.g. a proxy URL), which
+                # cannot reference a function in this template, so the logical id cannot match.
+                if not isinstance(uri_content, dict):
+                    return False
                 arn = uri_content.get("Fn::Sub", "")
+                # Fn::Sub also has a list form ([template, variables]), which this cannot parse.
+                if not isinstance(arn, str):
+                    return False
 
                 # Extract lambda integration (${LambdaName.Arn}) and split ".Arn" off from it
                 regex = r"([A-Za-z0-9]+\.Arn)"
