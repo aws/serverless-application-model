@@ -492,3 +492,39 @@ class TestOpenApiEditor_is_integration_function_logical_id_match_with_alias(Test
                 OpenApiEditor._DEFAULT_PATH, OpenApiEditor._X_ANY_METHOD, "HttpApiFunctionAlias"
             ),
         )
+
+
+class TestIsIntegrationFunctionLogicalIdMatch(TestCase):
+    def _editor_with_default_uri(self, uri):
+        return OpenApiEditor(
+            {
+                "openapi": "3.0.1",
+                "paths": {"$default": {_X_ANY_METHOD: {_X_INTEGRATION: {"type": "http_proxy", "uri": uri}}}},
+            }
+        )
+
+    def test_conditional_uri_with_literal_string_branches_does_not_match(self):
+        # A conditional integration URI may have literal string branches (e.g. proxy URLs).
+        # They cannot reference a function in the template, so the logical id must not match,
+        # and the transform must not fail with an AttributeError.
+        editor = self._editor_with_default_uri(
+            {"Fn::If": ["Cond", "https://new.example.com", "https://old.example.com"]}
+        )
+
+        self.assertFalse(editor.is_integration_function_logical_id_match("$default", _X_ANY_METHOD, "MyFunction"))
+
+    def test_sub_list_form_uri_does_not_match(self):
+        # Fn::Sub also accepts a list form ([template, variables]); it cannot be parsed for a
+        # function reference, so the logical id must not match and the transform must not fail.
+        editor = self._editor_with_default_uri(
+            {"Fn::Sub": ["https://${Host}.example.com", {"Host": {"Ref": "BackendHost"}}]}
+        )
+
+        self.assertFalse(editor.is_integration_function_logical_id_match("$default", _X_ANY_METHOD, "MyFunction"))
+
+    def test_conditional_uri_with_matching_sub_branch_matches(self):
+        editor = self._editor_with_default_uri(
+            {"Fn::If": ["Cond", {"Fn::Sub": "${MyFunction.Arn}"}, {"Ref": "AWS::NoValue"}]}
+        )
+
+        self.assertTrue(editor.is_integration_function_logical_id_match("$default", _X_ANY_METHOD, "MyFunction"))
