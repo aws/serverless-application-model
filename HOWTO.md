@@ -15,7 +15,7 @@ The remainder of this document explains how to write SAM templates and
 deploy them via AWS CloudFormation. 
 
 ## Getting started with the SAM Template
-Check out the [latest specification](versions/2016-10-31.md) for details on how to write a SAM template
+Check out the [latest specification](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification.html) for details on how to write a SAM template
 
 
 You could also use the [aws-sam-cli](https://github.com/aws/aws-sam-cli) to get started
