@@ -189,6 +189,12 @@ Currently, the following resources and properties are being supported:
       ReplicaRegions:
       Tags:
 
+.. note::
+
+   For an implicit API, replacing a function can require a new API Gateway deployment even when the API
+   definition has not changed. Set ``Globals.Api.AlwaysDeploy: true`` to force an API deployment on each
+   stack deployment, so the deployed API uses the updated function integration.
+
 Implicit APIs
 ~~~~~~~~~~~~~
 
