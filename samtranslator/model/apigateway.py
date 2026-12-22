@@ -417,6 +417,9 @@ class ApiGatewayAuthorizer:
             authorizer_dict = Py27Dict()
             authorizer_dict["type"] = self._get_swagger_authorizer_type()
             authorizer_dict["providerARNs"] = self._get_user_pool_arn_array()
+            reauthorize_every = self._get_reauthorize_every()
+            if reauthorize_every is not None:
+                authorizer_dict["authorizerResultTtlInSeconds"] = reauthorize_every
             swagger[APIGATEWAY_AUTHORIZER_KEY] = authorizer_dict
 
         elif authorizer_type == "LAMBDA":
