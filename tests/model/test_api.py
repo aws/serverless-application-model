@@ -1,6 +1,7 @@
 from unittest import TestCase
 
 import pytest
+from parameterized import parameterized
 from samtranslator.model import InvalidResourceException
 from samtranslator.model.apigateway import ApiGatewayAuthorizer
 from samtranslator.utils.py27hash_fix import Py27Dict
@@ -120,3 +121,14 @@ class TestApiGatewayAuthorizer(TestCase):
         )
 
         self.assertIsNotNone(auth)
+
+    @parameterized.expand([(0,), (3600,), ({"Ref": "Ttl"},)])
+    def test_cognito_authorizer_keeps_reauthorize_every(self, reauthorize_every):
+        auth = ApiGatewayAuthorizer(
+            api_logical_id="logicalId",
+            name="authName",
+            user_pool_arn="arn:aws:cognito-idp:us-east-1:123456789012:userpool/us-east-1_example",
+            identity={"ReauthorizeEvery": reauthorize_every},
+        )
+        authorizer = auth.generate_swagger()["x-amazon-apigateway-authorizer"]
+        self.assertEqual(reauthorize_every, authorizer["authorizerResultTtlInSeconds"])
