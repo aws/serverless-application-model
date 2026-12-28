@@ -1,10 +1,10 @@
 Parameters:
-  S3BucketArn1:
+  SQSArn:
     Type: String
-    Default: arn:aws:s3::123456789012:my_bucket-1
-  S3BucketArn2:
+    Default: arn:aws:sqs:us-west-2:123456789012:my-queue-1
+  S3BucketArn:
     Type: String
-    Default: arn:aws:s3::123456789012:my_bucket-2
+    Default: arn:aws:s3:::my-bucket-1
 Globals:
   Function:
     AutoPublishAlias: live
@@ -13,11 +13,11 @@ Globals:
       MaximumRetryAttempts: 1
       DestinationConfig:
         OnSuccess:
-          Type: S3Bucket
-          Destination: !Ref S3BucketArn1
+          Type: SQS
+          Destination: !Ref SQSArn
         OnFailure:
           Type: S3Bucket
-          Destination: !Ref S3BucketArn2
+          Destination: !Ref S3BucketArn
 
 Resources:
   MyTestFunction:
@@ -51,11 +51,11 @@ Resources:
         MaximumRetryAttempts: 1
         DestinationConfig:
           OnSuccess:
-            Type: S3Bucket
-            Destination: arn:aws:s3::123456789012:my_bucket-3
+            Type: SQS
+            Destination: arn:aws:sqs:us-west-2:123456789012:my-queue-2
           OnFailure:
             Type: S3Bucket
-            Destination: arn:aws:s3::123456789012:my_bucket-4
+            Destination: arn:aws:s3:::my-bucket-2
       InlineCode: |
         exports.handler = function(event, context, callback) {
             var event_received_at = new Date().toISOString();
