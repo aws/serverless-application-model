@@ -1,11 +1,11 @@
 {
   "Parameters": {
-    "S3BucketArn1": {
-      "Default": "arn:aws:s3::123456789012:my_bucket-1",
+    "S3BucketArn": {
+      "Default": "arn:aws:s3:::my-bucket-1",
       "Type": "String"
     },
-    "S3BucketArn2": {
-      "Default": "arn:aws:s3::123456789012:my_bucket-2",
+    "SQSArn": {
+      "Default": "arn:aws:sqs:us-west-2:123456789012:my-queue-1",
       "Type": "String"
     }
   },
@@ -78,10 +78,10 @@
       "Properties": {
         "DestinationConfig": {
           "OnFailure": {
-            "Destination": "arn:aws:s3::123456789012:my_bucket-4"
+            "Destination": "arn:aws:s3:::my-bucket-2"
           },
           "OnSuccess": {
-            "Destination": "arn:aws:s3::123456789012:my_bucket-3"
+            "Destination": "arn:aws:sqs:us-west-2:123456789012:my-queue-2"
           }
         },
         "FunctionName": {
@@ -119,26 +119,13 @@
             "PolicyDocument": {
               "Statement": [
                 {
-                  "Action": "s3:PutObject",
+                  "Action": "sqs:SendMessage",
                   "Effect": "Allow",
-                  "Resource": {
-                    "Fn::Join": [
-                      "/",
-                      [
-                        "arn:aws:s3::123456789012:my_bucket-3",
-                        "*"
-                      ]
-                    ]
-                  }
-                },
-                {
-                  "Action": "s3:ListBucket",
-                  "Effect": "Allow",
-                  "Resource": "arn:aws:s3::123456789012:my_bucket-3"
+                  "Resource": "arn:aws:sqs:us-west-2:123456789012:my-queue-2"
                 }
               ]
             },
-            "PolicyName": "MyTestFunction2EventInvokeConfigOnSuccessS3Policy"
+            "PolicyName": "MyTestFunction2EventInvokeConfigOnSuccessSQSPolicy"
           },
           {
             "PolicyDocument": {
@@ -150,7 +137,7 @@
                     "Fn::Join": [
                       "/",
                       [
-                        "arn:aws:s3::123456789012:my_bucket-4",
+                        "arn:aws:s3:::my-bucket-2",
                         "*"
                       ]
                     ]
@@ -159,7 +146,7 @@
                 {
                   "Action": "s3:ListBucket",
                   "Effect": "Allow",
-                  "Resource": "arn:aws:s3::123456789012:my_bucket-4"
+                  "Resource": "arn:aws:s3:::my-bucket-2"
                 }
               ]
             },
@@ -206,10 +193,10 @@
       "Properties": {
         "DestinationConfig": {
           "OnFailure": {
-            "Destination": "arn:aws:s3::123456789012:my_bucket-2"
+            "Destination": "arn:aws:s3:::my-bucket-1"
           },
           "OnSuccess": {
-            "Destination": "arn:aws:s3::123456789012:my_bucket-1"
+            "Destination": "arn:aws:sqs:us-west-2:123456789012:my-queue-1"
           }
         },
         "FunctionName": {
@@ -247,26 +234,13 @@
             "PolicyDocument": {
               "Statement": [
                 {
-                  "Action": "s3:PutObject",
+                  "Action": "sqs:SendMessage",
                   "Effect": "Allow",
-                  "Resource": {
-                    "Fn::Join": [
-                      "/",
-                      [
-                        "arn:aws:s3::123456789012:my_bucket-1",
-                        "*"
-                      ]
-                    ]
-                  }
-                },
-                {
-                  "Action": "s3:ListBucket",
-                  "Effect": "Allow",
-                  "Resource": "arn:aws:s3::123456789012:my_bucket-1"
+                  "Resource": "arn:aws:sqs:us-west-2:123456789012:my-queue-1"
                 }
               ]
             },
-            "PolicyName": "MyTestFunctionEventInvokeConfigOnSuccessS3Policy"
+            "PolicyName": "MyTestFunctionEventInvokeConfigOnSuccessSQSPolicy"
           },
           {
             "PolicyDocument": {
@@ -278,7 +252,7 @@
                     "Fn::Join": [
                       "/",
                       [
-                        "arn:aws:s3::123456789012:my_bucket-2",
+                        "arn:aws:s3:::my-bucket-1",
                         "*"
                       ]
                     ]
@@ -287,7 +261,7 @@
                 {
                   "Action": "s3:ListBucket",
                   "Effect": "Allow",
-                  "Resource": "arn:aws:s3::123456789012:my_bucket-2"
+                  "Resource": "arn:aws:s3:::my-bucket-1"
                 }
               ]
             },
