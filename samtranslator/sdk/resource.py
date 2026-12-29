@@ -83,4 +83,4 @@ class SamResourceType(Enum):
         :param string value: Value to be checked
         :return: True, if input is in the Enum
         """
-        return any(value == item.value for item in cls)
+        return isinstance(value, str) and value in cls._value2member_map_
