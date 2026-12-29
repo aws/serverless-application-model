@@ -17,7 +17,12 @@ from samtranslator.model.sam_resources import SamSimpleTable
 from samtranslator.parser.parser import Parser
 from samtranslator.public.plugins import BasePlugin
 from samtranslator.translator.transform import transform
-from samtranslator.translator.translator import Translator, make_policy_template_for_function_plugin, prepare_plugins
+from samtranslator.translator.translator import (
+    Translator,
+    _get_default_policy_templates_processor,
+    make_policy_template_for_function_plugin,
+    prepare_plugins,
+)
 from samtranslator.yaml_helper import yaml_parse
 
 from tests.plugins.application.test_serverless_app_plugin import mock_get_region
@@ -1111,6 +1116,9 @@ class TestPluginsUsage(TestCase):
     def test_make_policy_template_for_function_plugin_must_work(
         self, policy_templates_for_function_plugin_mock, policy_templates_processor_mock
     ):
+        _get_default_policy_templates_processor.cache_clear()
+        self.addCleanup(_get_default_policy_templates_processor.cache_clear)  # don't keep the mock cached
+
         default_templates = {"some": "value"}
         policy_templates_processor_mock.get_default_policy_templates_json.return_value = default_templates
 
@@ -1129,6 +1137,10 @@ class TestPluginsUsage(TestCase):
         policy_templates_processor_mock.get_default_policy_templates_json.assert_called_once_with()
         policy_templates_processor_mock.assert_called_once_with(default_templates)
         policy_templates_for_function_plugin_mock.assert_called_once_with(processor_instance)
+
+        # The processor is built once and shared by the following plugins
+        make_policy_template_for_function_plugin()
+        policy_templates_processor_mock.assert_called_once_with(default_templates)
 
     @patch.object(Resource, "from_dict")
     @patch("samtranslator.translator.translator.SamPlugins")
