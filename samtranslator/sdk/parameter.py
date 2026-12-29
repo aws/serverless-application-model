@@ -1,10 +1,16 @@
 import copy
+from functools import lru_cache
 from typing import Any
 
 import boto3
 from boto3 import Session
 
 from samtranslator.translator.arn_generator import ArnGenerator, NoRegionFound
+
+
+@lru_cache(maxsize=1)  # Creating a session takes milliseconds. Its region_name still follows the environment.
+def _get_default_session() -> Session:
+    return boto3.session.Session()
 
 
 class SamParameterValues:
@@ -72,7 +78,7 @@ class SamParameterValues:
         """
 
         if session is None:
-            session = boto3.session.Session()
+            session = _get_default_session()
 
         if not session.region_name:
             raise NoRegionFound("AWS Region cannot be found")
