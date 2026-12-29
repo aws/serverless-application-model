@@ -63,9 +63,6 @@ def _profile_replace_str(s: Any, replacements: dict[str, Any]):  # type: ignore[
     res = {}
     for k, v in replacements.items():
         pattern = "%{" + k + "}"
-        # !Sub doesn't allow special characters in variable names
-        sub_var_name = _sanitize(k)
-        replaced_pattern = "${" + sub_var_name + "}"
         if pattern in s and v is None:
             raise ValueError(f"{k} is missing.")
         if pattern == s:
@@ -73,6 +70,9 @@ def _profile_replace_str(s: Any, replacements: dict[str, Any]):  # type: ignore[
             return v
         if pattern in s:
             # pattern is substring of s, use Fn::Sub to replace part of s
+            # !Sub doesn't allow special characters in variable names
+            sub_var_name = _sanitize(k)
+            replaced_pattern = "${" + sub_var_name + "}"
             s = s.replace(pattern, replaced_pattern)
             res[sub_var_name] = v
     if re.search(r"\${.+}", s):
