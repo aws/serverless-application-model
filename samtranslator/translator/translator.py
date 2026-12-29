@@ -1,4 +1,5 @@
 import copy
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from boto3 import Session
@@ -493,6 +494,9 @@ def make_policy_template_for_function_plugin() -> PolicyTemplatesForResourcePlug
     :return plugins.policies.policy_templates_plugin.PolicyTemplatesForResourcePlugin: Instance of the plugin
     """
 
-    policy_templates = PolicyTemplatesProcessor.get_default_policy_templates_json()
-    processor = PolicyTemplatesProcessor(policy_templates)
-    return PolicyTemplatesForResourcePlugin(processor)
+    return PolicyTemplatesForResourcePlugin(_get_default_policy_templates_processor())
+
+
+@lru_cache(maxsize=1)  # The bundled templates never change, so read and validate them only once
+def _get_default_policy_templates_processor() -> PolicyTemplatesProcessor:
+    return PolicyTemplatesProcessor(PolicyTemplatesProcessor.get_default_policy_templates_json())
