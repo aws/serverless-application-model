@@ -561,6 +561,11 @@
       },
       "Description": "Gives CRUD access to a DynamoDB Table",
       "Parameters": {
+        "Region": {
+          "AllowedPattern": "^[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+$",
+          "Default": "${AWS::Region}",
+          "Description": "Region of the DynamoDB table. Defaults to the region of the stack."
+        },
         "TableName": {
           "Description": "Name of the DynamoDB Table"
         }

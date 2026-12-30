@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 from samtranslator.intrinsics.actions import RefAction
@@ -61,7 +62,9 @@ class Template:
         resolver = IntrinsicsResolver(necessary_parameter_values, supported_intrinsics)
         definition_copy = self._disambiguate_policy_parameter(self.definition)
 
-        return resolver.resolve_parameter_refs(definition_copy)
+        statement = resolver.resolve_parameter_refs(definition_copy)
+        self._apply_parameter_defaults(statement, parameter_values)
+        return statement
 
     @staticmethod
     def _disambiguate_policy_parameter(policy_definition: Any) -> Any:
@@ -109,7 +112,10 @@ class Template:
         if not self._is_valid_parameter_values(parameter_values):  # type: ignore[no-untyped-call]
             raise InvalidParameterValues("Parameter values are required to process a policy template")
 
-        return list(set(self.parameters.keys()) - set(parameter_values.keys()))
+        # A parameter that declares a Default may be omitted. The default is already
+        # written into the template definition, so omitting the parameter leaves it unchanged.
+        optional = {name for name, info in self.parameters.items() if isinstance(info, dict) and "Default" in info}
+        return list(set(self.parameters.keys()) - set(parameter_values.keys()) - optional)
 
     @staticmethod
     def _is_valid_parameter_values(parameter_values):  # type: ignore[no-untyped-def]
@@ -135,3 +141,58 @@ class Template:
         definition = template_values_dict.get("Definition", {})
 
         return Template(template_name, parameters, definition)
+
+    def _apply_parameter_defaults(self, statement: Any, parameter_values: dict[str, Any]) -> None:
+        """Substitute provided values for parameters that declare a Default placeholder.
+
+        The Default is the placeholder already present in Fn::Sub strings.
+        When the parameter is omitted, that placeholder stays.
+        A literal string replaces the placeholder. An intrinsic replaces it with
+        a variable named after the parameter and is added to the Fn::Sub variable map.
+        """
+        for name, info in self.parameters.items():
+            if not isinstance(info, dict) or "Default" not in info or name not in parameter_values:
+                continue
+            value = parameter_values[name]
+            self._validate_defaulted_parameter(name, info, value)
+            self._replace_placeholder(statement, info["Default"], name, value)
+
+    def _validate_defaulted_parameter(self, name: str, info: dict[str, Any], value: Any) -> None:
+        if isinstance(value, dict):
+            if not value:
+                raise InvalidParameterValues(f"Parameter '{name}' of template '{self.name}' is invalid")
+            return
+        if not isinstance(value, str):
+            raise InvalidParameterValues(f"Parameter '{name}' of template '{self.name}' is invalid")
+        pattern = info.get("AllowedPattern")
+        if isinstance(pattern, str) and re.fullmatch(pattern, value) is None:
+            raise InvalidParameterValues(f"Parameter '{name}' of template '{self.name}' is invalid")
+
+    @staticmethod
+    def _replace_placeholder(node: Any, placeholder: str, variable_name: str, value: Any) -> None:
+        if isinstance(node, dict):
+            sub = node.get("Fn::Sub")
+            if isinstance(sub, str) and placeholder in sub:
+                if isinstance(value, str):
+                    node["Fn::Sub"] = sub.replace(placeholder, value)
+                else:
+                    node["Fn::Sub"] = [
+                        sub.replace(placeholder, "$" + "{" + variable_name + "}"),
+                        {variable_name: value},
+                    ]
+            elif isinstance(sub, list) and sub and isinstance(sub[0], str) and placeholder in sub[0]:
+                if isinstance(value, str):
+                    sub[0] = sub[0].replace(placeholder, value)
+                else:
+                    sub[0] = sub[0].replace(placeholder, "$" + "{" + variable_name + "}")
+                    mapping = sub[1] if len(sub) > 1 and isinstance(sub[1], dict) else {}
+                    mapping[variable_name] = value
+                    if len(sub) > 1:
+                        sub[1] = mapping
+                    else:
+                        sub.append(mapping)
+            for child in node.values():
+                Template._replace_placeholder(child, placeholder, variable_name, value)
+        elif isinstance(node, list):
+            for child in node:
+                Template._replace_placeholder(child, placeholder, variable_name, value)

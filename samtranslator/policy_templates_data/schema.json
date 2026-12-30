@@ -4,6 +4,14 @@
   "definitions": {
     "parameter": {
       "properties": {
+        "AllowedPattern": {
+          "description": "Regular expression that a literal string value for this parameter must match.",
+          "type": "string"
+        },
+        "Default": {
+          "description": "Placeholder already present in the template definition. When this parameter is omitted, the placeholder is left unchanged.",
+          "type": "string"
+        },
         "Description": {
           "type": "string"
         }
