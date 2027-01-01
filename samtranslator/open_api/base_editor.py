@@ -1,8 +1,9 @@
 """Base class for OpenApiEditor and SwaggerEditor."""
 
+import copy
 import re
 from collections.abc import Iterator
-from typing import Any, Union
+from typing import TYPE_CHECKING, Any, Union
 
 from samtranslator.model.apigateway import ApiGatewayAuthorizer
 from samtranslator.model.apigatewayv2 import ApiGatewayV2Authorizer
@@ -24,6 +25,41 @@ class BaseEditor:
     # attributes:
     _doc: dict[str, Any]
     paths: dict[str, Any]
+    # The editor's path items other than paths[_shares_paths_but] are its input document's own objects
+    # (None: it shares none). See _before_path_write.
+    _shares_paths_but: str | None
+    _read_only: bool
+    _taken_by: str  # set by take_swagger() and take_openapi()
+
+    def _before_path_write(self, path: Any) -> None:
+        """
+        Any method that writes under a path item must call this first, with that item's path. (The
+        test that checks this finds the writers by their source text, so it cannot flag a helper
+        that reaches path items another way.)
+
+        A read-only editor refuses. An editor that shares the other path items with its input document
+        (`edits_only_path`, see `deepcopy_except_path`) copies them all before a write to one of them,
+        in one deepcopy, so that items that share a container go on sharing its copy, as they would in a
+        deepcopy of the whole document.
+        """
+        if self._read_only:
+            raise RuntimeError(f"{type(self).__name__} is read-only: it shares path items with its input document")
+        own_path = self._shares_paths_but
+        if own_path is None or path == own_path:
+            return
+        shared = [key for key in self.paths if key != own_path]
+        for key, item in zip(shared, copy.deepcopy([self.paths[key] for key in shared]), strict=True):
+            self.paths[key] = item
+        self._shares_paths_but = None
+
+    if not TYPE_CHECKING:  # hidden from mypy, which would otherwise accept any attribute name
+
+        def __getattr__(self, name: str) -> Any:
+            # Called only for an attribute that is missing. take_swagger() and take_openapi() remove them all.
+            taken = self.__dict__.get("_taken_by")
+            if taken:
+                raise RuntimeError(f"{type(self).__name__} used after {taken}")
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}", name=name, obj=self)
 
     @staticmethod
     def get_conditional_contents(item: Any) -> list[Any]:
@@ -79,6 +115,7 @@ class BaseEditor:
         :param path: path name
         :param condition: condition name
         """
+        self._before_path_write(path)
         self.paths[path] = make_conditional(condition, self.paths[path])
 
     def iter_on_path(self) -> Iterator[str]:
@@ -162,6 +199,7 @@ class BaseEditor:
         :param string method: HTTP method
         :raises InvalidDocumentException: If the value of `path` in Swagger is not a dictionary
         """
+        self._before_path_write(path)
         method = self._normalize_method_name(method)
 
         path_dict = self.paths.setdefault(path, Py27Dict())
@@ -185,6 +223,7 @@ class BaseEditor:
         :param timeout: int of timeout duration in milliseconds
 
         """
+        self._before_path_write(path)
         for method_definition in self.iter_on_method_definitions_for_path_at_method(path, method_name):
             method_definition[self._X_APIGW_INTEGRATION]["timeoutInMillis"] = timeout
 

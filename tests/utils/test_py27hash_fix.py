@@ -1,14 +1,21 @@
 import copy
-from unittest import TestCase
+import random
+import weakref
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from samtranslator.model.exceptions import InvalidDocumentException
 from samtranslator.utils.py27hash_fix import (
+    _EXACT_REFCOUNTS,
     Py27Dict,
     Py27Keys,
     Py27LongInt,
     Py27UniStr,
+    _containers,
     _convert_to_py27_type,
+    _exclusive_containers,
+    deepcopy_except_path,
+    deepcopy_in_place,
     to_py27_compatible_template,
 )
 
@@ -849,3 +856,381 @@ class TestToPy27CompatibleTemplate(TestCase):
 
         to_py27_compatible_template(template)
         _convert_to_py27_type_mock.assert_not_called()
+
+
+def _reordering_dict():
+    """A 5-key Py27Dict whose deepcopy has a different key order."""
+    d = Py27Dict()
+    for k in ["x-amazon-apigateway-authtype", "type", "name", "x-amazon-apigateway-authorizer", "in"]:
+        d[k] = k
+    return d
+
+
+def _readd(keys):
+    """Py27Keys.__deepcopy__ as upstream has it: every key re-added in iteration order."""
+    ret = Py27Keys()
+    for k in keys:
+        ret.add(k)
+    return ret
+
+
+def _table(keys):
+    return (keys.keyorder, keys.size, keys.fill, keys.mask)
+
+
+class TestPy27KeysCopyTable(TestCase):
+    def test_reordering_table_is_not_copied(self):
+        keys = _reordering_dict().keylist
+        self.assertNotEqual(list(_readd(keys)), list(keys))
+        for _ in range(3):
+            expected = _table(_readd(keys))
+            keys = copy.deepcopy(keys)
+            self.assertEqual(_table(keys), expected)
+
+    def test_same_table_after_any_edits(self):
+        rng = random.Random(27)
+        names = [f"k{i}" for i in range(40)] + [Py27UniStr(f"u{i}") for i in range(10)] + ["type", "in", "name"]
+        for _ in range(300):
+            keys = Py27Keys()
+            present = []
+            for _ in range(rng.randrange(1, 60)):
+                op = rng.random()
+                if op < 0.6 or not present:
+                    k = rng.choice(names)
+                    keys.add(k)
+                    present.append(k)
+                elif op < 0.8:
+                    k = rng.choice(present)
+                    keys.remove(k)
+                    present = [p for p in present if p != k]
+                elif op < 0.9:
+                    keys.merge(rng.sample(names, rng.randrange(0, 5)))
+                else:
+                    keys = copy.deepcopy(keys)
+                # whatever the cache says, a deepcopy is upstream's re-add, slot for slot
+                expected = _table(_readd(keys))
+                copied = copy.deepcopy(keys)
+                self.assertEqual(_table(copied), expected)
+                self.assertEqual(_table(copy.deepcopy(copied)), _table(_readd(copied)))
+
+    def test_copy_is_a_new_table(self):
+        keys = Py27Keys()
+        for k in ["a", "b", "c"]:
+            keys.add(k)
+        first = copy.deepcopy(keys)
+        self.assertTrue(keys._readd_is_same)
+        second = copy.deepcopy(keys)
+        self.assertIsNot(second.keyorder, keys.keyorder)
+        second.add("d")
+        self.assertEqual(list(keys), list(first))
+        self.assertIsNone(second._readd_is_same)
+        self.assertTrue(keys._readd_is_same)
+
+    def test_keys_a_deepcopy_would_copy_are_not_shortcut(self):
+        keys = Py27Keys()
+        keys.add(("a", "b"))
+        copy.deepcopy(keys)
+        self.assertFalse(keys._readd_is_same)
+
+    def test_every_write_resets(self):
+        writes = {
+            "add": lambda keys: keys.add("d"),
+            "remove": lambda keys: keys.remove("a"),
+            "pop": lambda keys: keys.pop(),
+            "merge": lambda keys: keys.merge(["d", "e"]),
+            "_resize": lambda keys: keys._resize(100),
+            "__setstate__": lambda keys: keys.__setstate__(dict(keys.__dict__)),
+        }
+        for name, write in writes.items():
+            with self.subTest(name):
+                keys = Py27Keys()
+                for k in ["a", "b", "c"]:
+                    keys.add(k)
+                copy.deepcopy(keys)
+                self.assertTrue(keys._readd_is_same)  # precondition
+                write(keys)
+                self.assertIsNone(keys._readd_is_same)
+                self.assertEqual(_table(copy.deepcopy(keys)), _table(_readd(keys)))
+
+    def test_resize_of_a_table_without_keys_resets(self):
+        keys = Py27Keys()
+        copy.deepcopy(keys)
+        self.assertTrue(keys._readd_is_same)  # precondition
+        keys._resize(100)  # no key to re-add, so no add() call resets it
+        self.assertIsNone(keys._readd_is_same)
+        self.assertEqual(_table(copy.deepcopy(keys)), _table(_readd(keys)))
+
+    def test_resize_without_new_keys_resets(self):
+        keys = Py27Keys()
+        for k in ["a", "b", "c", "d", "e"]:
+            keys.add(k)
+        copy.deepcopy(keys)
+        self.assertTrue(keys._readd_is_same)  # precondition
+        keys.merge(["a", "b", "c", "d", "e"])  # PyDict_Merge pre-sizes the table: same keys, new mask
+        self.assertEqual(_table(copy.deepcopy(keys)), _table(_readd(keys)))
+
+
+def _state(x):
+    """Everything a later reader can see: types, values, iteration order and every Py27Keys table."""
+    if isinstance(x, Py27Dict):
+        k = x.keylist
+        return (
+            "Py27Dict",
+            k.keyorder,
+            k.size,
+            k.fill,
+            k.mask,
+            list(x.keys()),
+            list(dict.keys(x)),
+            [_state(dict.__getitem__(x, key)) for key in dict.keys(x)],
+        )
+    if isinstance(x, dict):
+        return ("dict", list(x.keys()), [_state(v) for v in x.values()])
+    if isinstance(x, list):
+        return ("list", [_state(v) for v in x])
+    return (type(x).__name__, x)
+
+
+def _api_doc():
+    doc = Py27Dict()
+    doc["swagger"] = "2.0"
+    doc["paths"] = Py27Dict()
+    doc["paths"]["/a"] = Py27Dict()
+    doc["paths"]["/a"]["get"] = _reordering_dict()
+    doc["paths"]["/b"] = {"plain": [1, Py27UniStr("u"), None, {"x": True}], "n": Py27LongInt(2**70)}
+    doc["list"] = [_reordering_dict(), [], 1.5]
+    return doc
+
+
+@skipUnless(_EXACT_REFCOUNTS, "the proof is switched off on this interpreter")
+class TestDeepcopyInPlace(TestCase):
+    def test_same_as_deepcopy(self):
+        doc = _api_doc()
+        expected = _state(copy.deepcopy(doc))
+        self.assertNotEqual(_state(doc), expected)  # the copy would change key order
+        self.assertTrue(deepcopy_in_place(doc))
+        self.assertEqual(_state(doc), expected)
+        expected2 = _state(copy.deepcopy(doc))  # and again, as a second editor would
+        self.assertTrue(deepcopy_in_place(doc))
+        self.assertEqual(_state(doc), expected2)
+
+    def test_shared_inside_stays_shared(self):
+        doc = _api_doc()
+        inner = {"k": [1]}
+        doc["a"] = inner
+        doc["b"] = [inner]
+        del inner
+        expected = _state(copy.deepcopy(doc))
+        self.assertTrue(deepcopy_in_place(doc))
+        self.assertEqual(_state(doc), expected)
+        self.assertIs(doc["a"], doc["b"][0])
+
+    def test_known_same_tables_stay_and_others_are_re_added(self):
+        doc = Py27Dict()
+        doc["a"] = Py27Dict({"x": 1, "y": 2})
+        doc["b"] = _reordering_dict()
+        copy.deepcopy(doc)  # finds out which tables re-add to themselves
+        self.assertTrue(doc["a"].keylist._readd_is_same)
+        self.assertFalse(doc["b"].keylist._readd_is_same)
+        a_keys, b_keys = weakref.ref(doc["a"].keylist), weakref.ref(doc["b"].keylist)  # no references
+        expected = _state(copy.deepcopy(doc))
+        self.assertTrue(deepcopy_in_place(doc))
+        self.assertEqual(_state(doc), expected)
+        self.assertIs(doc["a"].keylist, a_keys())
+        self.assertIsNone(b_keys())  # replaced by the re-added table
+
+
+class TestDeepcopyInPlaceRefuses(TestCase):
+    # These tests keep no reference into `doc` (only weakrefs) except the outside reference under
+    # test, and check that the same document is accepted once that reference is gone.
+
+    @skipUnless(_EXACT_REFCOUNTS, "the proof is switched off on this interpreter")
+    def test_no_outside_reference(self):
+        doc = _api_doc()  # held once, by this variable, as the editors hold it
+        self.assertTrue(deepcopy_in_place(doc))
+
+    @skipUnless(_EXACT_REFCOUNTS, "the proof is switched off on this interpreter")
+    def test_any_outside_reference(self):
+        def outside_refs(doc):
+            return [
+                doc["paths"],
+                doc["paths"]["/a"]["get"],
+                doc["paths"]["/a"]["get"].keylist,
+                doc["paths"]["/b"]["plain"],
+                doc["paths"]["/b"]["plain"][3],
+                doc["list"],
+                doc["list"][0],
+                doc["list"][1],
+            ]
+
+        for i in range(len(outside_refs(_api_doc()))):
+            doc = _api_doc()
+            held = outside_refs(doc)[i]
+            before = _state(doc)
+            keylists = [weakref.ref(x.keylist) for x in [doc, doc["paths"], doc["list"][0]]]  # no references
+            self.assertFalse(deepcopy_in_place(doc), i)
+            self.assertEqual(_state(doc), before, i)
+            # the same tables (Py27Keys.__eq__ compares only key order); no loop variable keeps a node
+            same = [x.keylist is keys() for x, keys in zip([doc, doc["paths"], doc["list"][0]], keylists)]
+            self.assertEqual(same, [True, True, True], i)
+            del held
+            self.assertTrue(deepcopy_in_place(doc), i)  # refused for that reference alone
+
+    @skipUnless(_EXACT_REFCOUNTS, "the proof is switched off on this interpreter")
+    def test_root_held_elsewhere(self):
+        doc = _api_doc()
+        other = doc
+        self.assertFalse(deepcopy_in_place(doc))
+        del other
+        self.assertTrue(deepcopy_in_place(doc))
+
+    def test_other_types(self):
+        # each value is made in the loop, so only `doc` holds it (a list of values would hold them too)
+        odd_types = [tuple, set, bytes, object, type("S", (str,), {}), type("D", (dict,), {})]
+        for odd_type in odd_types:
+            doc = _api_doc()
+            doc["paths"]["/b"]["plain"].append(odd_type())
+            self.assertFalse(deepcopy_in_place(doc), odd_type)
+        doc = _api_doc()
+        doc["paths"]["/a"]["get"].extra = 1
+        self.assertFalse(deepcopy_in_place(doc))
+        self.assertFalse(deepcopy_in_place((1,)))
+
+    def test_switched_off(self):
+        with patch("samtranslator.utils.py27hash_fix._EXACT_REFCOUNTS", False):
+            self.assertFalse(deepcopy_in_place(_api_doc()))
+
+
+class TestOwnershipWalk(TestCase):
+    """The walk behind both proofs. It does not count references, so it runs on every interpreter."""
+
+    def _doc(self):
+        doc = Py27Dict()
+        doc["p"] = Py27Dict({"x": [1, "s"]})
+        shared = {"k": None}
+        doc["a"] = shared
+        doc["l"] = [shared, []]
+        return doc
+
+    def test_every_container_and_key_table_with_its_inside_references(self):
+        doc = self._doc()
+        nodes, inside = _containers(doc, None)
+        expected = [doc.keylist, doc["p"], doc["p"].keylist, doc["p"]["x"], doc["a"], doc["l"], doc["l"][1]]
+        self.assertEqual(nodes, {id(x): x for x in expected})
+        self.assertEqual(inside, {id(x): 2 if x is doc["a"] else 1 for x in expected})
+
+    def test_skip_leaves_out_one_item_of_the_root(self):
+        doc = self._doc()
+        nodes, _ = _containers(doc, "p")
+        self.assertEqual(nodes, {id(x): x for x in [doc.keylist, doc["a"], doc["l"], doc["l"][1]]})
+
+    def test_refuses_anything_a_deepcopy_could_change(self):
+        for odd in [(1,), {1}, b"x", object(), type("S", (str,), {})("s"), type("D", (dict,), {})()]:
+            doc = self._doc()
+            doc["l"].append(odd)
+            self.assertIsNone(_containers(doc, None))
+            self.assertIsNone(_exclusive_containers(doc))
+        doc = self._doc()
+        doc["p"].extra = 1
+        self.assertIsNone(_containers(doc, None))
+        doc = self._doc()
+        doc["a"][(1, 2)] = 1  # a key that copy.deepcopy copies
+        self.assertIsNone(_containers(doc, None))
+
+
+def _paths_doc(plain_paths=False):
+    doc = Py27Dict()
+    doc["swagger"] = "2.0"
+    doc["info"] = Py27Dict({"title": "t"})
+    doc["paths"] = {} if plain_paths else Py27Dict()
+    for p in ["/a", "/b", "/c"]:
+        item = Py27Dict()
+        item["get"] = Py27Dict()
+        item["get"]["responses"] = Py27Dict({"200": [1, {"x": None}]})
+        doc["paths"][p] = item
+    return doc
+
+
+@skipUnless(_EXACT_REFCOUNTS, "the proof is switched off on this interpreter")
+class TestDeepcopyExceptPath(TestCase):
+    def test_same_as_deepcopy_and_shares_the_other_paths(self):
+        for plain in [False, True]:
+            doc = _paths_doc(plain)
+            expected = _state(copy.deepcopy(doc))
+            got = deepcopy_except_path(doc, "/b")
+            self.assertEqual(_state(got), expected)
+            self.assertIsNot(got, doc)
+            self.assertIsNot(got["paths"], doc["paths"])
+            self.assertIsNot(got["info"], doc["info"])
+            self.assertIsNot(got["paths"]["/b"], doc["paths"]["/b"])
+            self.assertIs(got["paths"]["/a"], doc["paths"]["/a"])
+            self.assertIs(got["paths"]["/c"], doc["paths"]["/c"])
+            # editing the copy where the caller promised to leaves `doc` alone
+            got["paths"]["/b"]["get"]["x"] = 1
+            got["paths"]["/d"] = Py27Dict()
+            got["info"]["v"] = 2
+            self.assertEqual(_state(doc), _state(_paths_doc(plain)))
+
+    def test_the_edited_path_is_copied_whatever_it_holds(self):
+        doc = _paths_doc()
+        doc["paths"]["/b"]["get"]["security"] = _reordering_dict()
+        doc["paths"]["/b"]["t"] = (1, [2])
+        expected = _state(copy.deepcopy(doc))
+        self.assertEqual(_state(deepcopy_except_path(doc, "/b")), expected)
+
+    def test_items_shared_with_each_other_stay_shared(self):
+        doc = _paths_doc()
+        doc["paths"]["/c"]["get"] = doc["paths"]["/a"]["get"]
+        got = deepcopy_except_path(doc, "/b")
+        self.assertEqual(_state(got), _state(copy.deepcopy(doc)))
+        self.assertIs(got["paths"]["/c"]["get"], got["paths"]["/a"]["get"])
+
+
+class TestDeepcopyExceptPathRefuses(TestCase):
+    def test_a_path_a_deepcopy_would_reorder(self):
+        doc = _paths_doc()
+        doc["paths"]["/a"]["get"]["security"] = _reordering_dict()
+        self.assertIsNone(deepcopy_except_path(doc, "/b"))
+
+    @skipUnless(_EXACT_REFCOUNTS, "the proof is switched off on this interpreter")
+    def test_outside_references(self):
+        def outside_refs(doc):
+            item = doc["paths"]["/a"]
+            return [
+                doc["paths"],
+                item,
+                item.keylist,
+                item["get"],
+                item["get"]["responses"]["200"],
+                item["get"]["responses"]["200"][1],
+                doc["paths"]["/c"]["get"].keylist,
+            ]
+
+        self.assertIsNotNone(deepcopy_except_path(_paths_doc(), "/b"))  # no outside reference
+        for i in range(len(outside_refs(_paths_doc()))):
+            doc = _paths_doc()
+            held = outside_refs(doc)[i]
+            self.assertIsNone(deepcopy_except_path(doc, "/b"), i)
+            del held
+            self.assertIsNotNone(deepcopy_except_path(doc, "/b"), i)  # refused for that reference alone
+
+    def test_shared_with_the_copied_path_or_outside_paths(self):
+        doc = _paths_doc()
+        doc["paths"]["/b"]["alias"] = doc["paths"]["/a"]["get"]  # shared with the copied path
+        self.assertIsNone(deepcopy_except_path(doc, "/b"))
+        doc = _paths_doc()
+        doc["x-item"] = doc["paths"]["/a"]  # shared with a key outside "paths"
+        self.assertIsNone(deepcopy_except_path(doc, "/b"))
+        doc = _paths_doc()
+        doc["x-paths"] = doc["paths"]
+        self.assertIsNone(deepcopy_except_path(doc, "/b"))
+
+    def test_other_types_and_no_path(self):
+        doc = _paths_doc()
+        doc["paths"]["/a"]["get"]["t"] = (1,)
+        self.assertIsNone(deepcopy_except_path(doc, "/b"))
+        self.assertIsNone(deepcopy_except_path({"paths": [1]}, "/b"))
+        self.assertIsNone(deepcopy_except_path([], "/b"))
+        self.assertIsNone(deepcopy_except_path(_paths_doc(), None))
+        with patch("samtranslator.utils.py27hash_fix._EXACT_REFCOUNTS", False):
+            self.assertIsNone(deepcopy_except_path(_paths_doc(), "/b"))

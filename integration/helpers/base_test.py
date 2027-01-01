@@ -118,6 +118,8 @@ class BaseTest(TestCase):
         self.s3_uploader = S3Uploader(self.client_provider.s3_client, self.s3_bucket_name)
         self.stack_resources = None
         self.stack_name = None
+        # Stacks this test created before the current self.stack_name (some tests create more than one)
+        self.earlier_stack_names = []
         self.output_file_path = None
         self.sub_input_file_path = None
 
@@ -127,13 +129,23 @@ class BaseTest(TestCase):
         retry=retry_if_exception_type(Exception),
     )
     def tearDown(self):
-        if self.stack_name:
-            client = self.client_provider.cfn_client
-            client.delete_stack(StackName=self.stack_name)
+        client = self.client_provider.cfn_client
+        # Try to delete every stack even if one fails, then raise so @retry tries again
+        delete_error = None
+        for stack_name in [*self.earlier_stack_names, self.stack_name]:
+            if not stack_name:
+                continue
+            try:
+                client.delete_stack(StackName=stack_name)
+            except Exception as ex:
+                LOG.warning("Failed to delete stack %s: %s", stack_name, ex)
+                delete_error = delete_error or ex
         if self.output_file_path and os.path.exists(self.output_file_path):
             os.remove(self.output_file_path)
         if self.sub_input_file_path and os.path.exists(self.sub_input_file_path):
             os.remove(self.sub_input_file_path)
+        if delete_error:
+            raise delete_error
 
     def create_stack(self, file_path, parameters=None, s3_uploader=None):
         """
@@ -151,6 +163,8 @@ class BaseTest(TestCase):
         """
         folder, file_name = file_path.split("/")
         self.generate_out_put_file_path(folder, file_name)
+        if self.stack_name:
+            self.earlier_stack_names.append(self.stack_name)
         self.stack_name = (
             self.pipeline_prefix + STACK_NAME_PREFIX + file_name.replace("_", "-") + "-" + generate_suffix()
         )
