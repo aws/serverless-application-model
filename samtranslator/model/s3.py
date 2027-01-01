@@ -5,6 +5,7 @@ from samtranslator.model.intrinsics import fnGetAtt, ref
 class S3Bucket(Resource):
     resource_type = "AWS::S3::Bucket"
     property_types = {
+        "AbacStatus": GeneratedProperty(),
         "AccessControl": GeneratedProperty(),
         "AccelerateConfiguration": GeneratedProperty(),
         "AnalyticsConfigurations": GeneratedProperty(),
