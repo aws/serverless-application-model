@@ -363,6 +363,13 @@ class ApiGenerator:
         ):
             raise InvalidResourceException(self.logical_id, "The OpenApiVersion value must be of the format '3.0.0'.")
 
+        if isinstance(self.domain, dict):
+            for key in ("HostedZoneId", "HostedZoneName"):
+                if key in self.domain:
+                    raise InvalidResourceException(
+                        self.logical_id, f"Specify Domain.Route53.{key} instead of Domain.{key}."
+                    )
+
     def _add_endpoint_extension(self) -> None:
         """Add disableExecuteApiEndpoint if it is set in SAM
         Note:
